@@ -115,6 +115,7 @@ function _buildLayout() {
                     <div class="rt-transcript-empty">\u{2694}\u{FE0F} Set a topic, add personas to the roster, and start the discussion.</div>
                 </div>
                 <div class="rt-interject-bar">
+                    <button class="rt-btn rt-btn-tts-stop" id="rt-tts-stop" title="Stop voice" style="display:none">\u{23F9} Stop Voice</button>
                     <textarea class="rt-interject-input" id="rt-interject-input" placeholder="Interject in the discussion..." rows="1"></textarea>
                     <button class="rt-btn rt-btn-send" id="rt-interject-send" title="Send">\u{27A4}</button>
                 </div>
@@ -178,6 +179,9 @@ function _bindEvents(el) {
     el.querySelector('#rt-resume').addEventListener('click', () => { _paused = false; _running = true; _updateControls(); _advanceLoop(); });
     el.querySelector('#rt-next-round').addEventListener('click', () => { _running = true; _paused = false; _updateControls(); _advanceLoop(); });
     el.querySelector('#rt-stop').addEventListener('click', () => _stopDiscussion());
+
+    // TTS stop
+    el.querySelector('#rt-tts-stop').addEventListener('click', () => _stopTts());
 
     // Interject
     el.querySelector('#rt-interject-send').addEventListener('click', () => _interject());
@@ -272,8 +276,7 @@ function _renderDict() {
 
 // ─── TTS ────────────────────────────────────────────────────────────────────
 
-function _playTts(text, voiceOpts = {}, btnEl = null) {
-    // Stop any currently playing TTS
+function _stopTts() {
     if (_ttsPlayer) {
         _ttsPlayer.pause();
         _ttsPlayer = null;
@@ -282,10 +285,15 @@ function _playTts(text, voiceOpts = {}, btnEl = null) {
         URL.revokeObjectURL(_ttsBlobUrl);
         _ttsBlobUrl = null;
     }
-    // Clear all button states
     document.querySelectorAll('.rt-tts-btn.rt-tts-playing, .rt-tts-btn.rt-tts-loading').forEach(b => {
         b.classList.remove('rt-tts-playing', 'rt-tts-loading');
     });
+    const stopBtn = document.getElementById('rt-tts-stop');
+    if (stopBtn) stopBtn.style.display = 'none';
+}
+
+function _playTts(text, voiceOpts = {}, btnEl = null) {
+    _stopTts();
 
     // Clean text: remove think tags if any
     let clean = text.replace(/<(?:seed:)?think>.*?<\/(?:seed:think|think)>\s*/gs, '').trim();
@@ -313,13 +321,10 @@ function _playTts(text, voiceOpts = {}, btnEl = null) {
         if (btnEl) { btnEl.classList.remove('rt-tts-loading'); btnEl.classList.add('rt-tts-playing'); }
         _ttsBlobUrl = URL.createObjectURL(blob);
         _ttsPlayer = new Audio(_ttsBlobUrl);
-        _ttsPlayer.onended = () => {
-            document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
-            _ttsPlayer = null;
-            URL.revokeObjectURL(_ttsBlobUrl);
-            _ttsBlobUrl = null;
-        };
+        _ttsPlayer.onended = () => _stopTts();
         _ttsPlayer.play();
+        const stopBtn = document.getElementById('rt-tts-stop');
+        if (stopBtn) stopBtn.style.display = '';
     })
     .catch(e => {
         if (btnEl) btnEl.classList.remove('rt-tts-loading', 'rt-tts-playing');
@@ -965,6 +970,8 @@ function _injectStyles() {
     resize: none; font-family: inherit;
 }
 .rt-interject-input:focus { border-color: #4a9eff; }
+.rt-btn-tts-stop { border-color: #f44336; color: #f44336; padding: 8px 12px; font-size: 0.8rem; flex-shrink: 0; }
+.rt-btn-tts-stop:hover { background: rgba(244,67,54,0.1); }
 
 /* History panel */
 .rt-history-panel {
