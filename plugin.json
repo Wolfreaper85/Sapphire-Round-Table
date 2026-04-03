@@ -1,0 +1,63 @@
+{
+    "name": "round-table",
+    "version": "1.0.0",
+    "description": "Multi-persona group discussions — select AI personas, assign roles, and watch them debate topics together.",
+    "author": "Wolfreaper85",
+    "icon": "\u2694\uFE0F",
+    "priority": 50,
+    "capabilities": {
+        "web": true,
+        "routes": [
+            {
+                "method": "GET",
+                "path": "personas",
+                "handler": "routes/roundtable.py:get_roundtable_personas"
+            },
+            {
+                "method": "GET",
+                "path": "providers",
+                "handler": "routes/roundtable.py:get_providers"
+            },
+            {
+                "method": "GET",
+                "path": "roles",
+                "handler": "routes/roundtable.py:get_roles"
+            },
+            {
+                "method": "GET",
+                "path": "discussions",
+                "handler": "routes/roundtable.py:list_discussions"
+            },
+            {
+                "method": "POST",
+                "path": "discussions/delete",
+                "handler": "routes/roundtable.py:delete_discussion"
+            },
+            {
+                "method": "POST",
+                "path": "start",
+                "handler": "routes/roundtable.py:start_discussion"
+            },
+            {
+                "method": "POST",
+                "path": "next-turn",
+                "handler": "routes/roundtable.py:next_turn"
+            },
+            {
+                "method": "POST",
+                "path": "interject",
+                "handler": "routes/roundtable.py:user_interject"
+            },
+            {
+                "method": "POST",
+                "path": "stop",
+                "handler": "routes/roundtable.py:stop_discussion"
+            },
+            {
+                "method": "GET",
+                "path": "session",
+                "handler": "routes/roundtable.py:get_session_state"
+            }
+        ]
+    }
+}
