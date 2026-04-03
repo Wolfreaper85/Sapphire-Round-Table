@@ -529,5 +529,5 @@ async def get_session_state(**kwargs):
 
 
 async def get_roles(**kwargs):
-    """Get available role presets."""
-    return {"roles": list(ROLE_DESCRIPTIONS.keys())}
+    """Get available role presets with descriptions."""
+    return {"roles": list(ROLE_DESCRIPTIONS.keys()), "descriptions": ROLE_DESCRIPTIONS}

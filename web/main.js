@@ -54,6 +54,9 @@ let _roster = [];
 let _allPersonas = [];
 let _running = false;
 let _paused = false;
+let _roleDescriptions = {};
+let _ttsPlayer = null;
+let _ttsBlobUrl = null;
 
 // ─── Init ───────────────────────────────────────────────────────────────────
 
@@ -64,6 +67,7 @@ function _initRoundTable(el) {
     _bindEvents(el);
     _loadPersonas();
     _loadProviders();
+    _loadRoles();
 }
 
 function _buildLayout() {
@@ -71,6 +75,7 @@ function _buildLayout() {
         <header class="rt-header">
             <h1 class="rt-title">\u{2694}\u{FE0F} Round Table</h1>
             <div class="rt-history-group">
+                <button class="rt-btn rt-btn-dict" id="rt-dict-btn" title="Role dictionary">\u{1F4D6} Roles</button>
                 <button class="rt-btn rt-btn-history" id="rt-history-btn" title="Past discussions">\u{1F4DA} History</button>
                 <button class="rt-btn rt-btn-new" id="rt-new-btn" title="New discussion">\u{2795} New</button>
             </div>
@@ -124,6 +129,19 @@ function _buildLayout() {
             </div>
             <div class="rt-history-list" id="rt-history-list"></div>
         </div>
+
+        <!-- Role Dictionary Overlay -->
+        <div class="rt-dict-overlay" id="rt-dict-overlay" style="display:none">
+            <div class="rt-dict-panel">
+                <div class="rt-dict-header">
+                    <h3>\u{1F4D6} Role Dictionary</h3>
+                    <button class="rt-dict-close-btn" id="rt-dict-close">\u{2715}</button>
+                </div>
+                <div class="rt-dict-body" id="rt-dict-body">
+                    <div class="rt-loading">Loading roles...</div>
+                </div>
+            </div>
+        </div>
     `;
 }
 
@@ -136,6 +154,15 @@ function _bindEvents(el) {
             const single = el.querySelector('#rt-single-options');
             single.style.display = radio.value === 'single' && radio.checked ? '' : 'none';
         });
+    });
+
+    // Dictionary
+    el.querySelector('#rt-dict-btn').addEventListener('click', () => _toggleDict());
+    el.querySelector('#rt-dict-close').addEventListener('click', () => {
+        document.getElementById('rt-dict-overlay').style.display = 'none';
+    });
+    el.querySelector('#rt-dict-overlay').addEventListener('click', e => {
+        if (e.target.classList.contains('rt-dict-overlay')) e.target.style.display = 'none';
     });
 
     // History & New
@@ -202,6 +229,87 @@ async function _loadProviders() {
             select.appendChild(opt);
         }
     } catch (e) { console.error('[RT] Failed to load providers:', e); }
+}
+
+async function _loadRoles() {
+    try {
+        const resp = await fetch(`${API}/roles`, { headers: { 'X-CSRF-Token': CSRF() } });
+        const data = await resp.json();
+        _roleDescriptions = data.descriptions || {};
+        _renderDict();
+    } catch (e) { console.error('[RT] Failed to load roles:', e); }
+}
+
+function _toggleDict() {
+    const overlay = document.getElementById('rt-dict-overlay');
+    if (!overlay) return;
+    overlay.style.display = overlay.style.display === 'none' ? '' : 'none';
+}
+
+function _renderDict() {
+    const body = document.getElementById('rt-dict-body');
+    if (!body) return;
+    const roles = Object.entries(_roleDescriptions);
+    if (roles.length === 0) {
+        body.innerHTML = '<div class="rt-pool-empty">No roles loaded.</div>';
+        return;
+    }
+    const icons = {
+        'Leader': '\u{1F451}', 'Advisor': '\u{1F9D9}', "Devil's Advocate": '\u{1F608}',
+        'Observer': '\u{1F441}\u{FE0F}', 'Creative Thinker': '\u{1F4A1}', 'Analyst': '\u{1F4CA}',
+        'Mediator': '\u{1F91D}', 'Critic': '\u{1F9D0}',
+    };
+    body.innerHTML = roles.map(([name, desc]) => `
+        <div class="rt-dict-card">
+            <div class="rt-dict-role-header">
+                <span class="rt-dict-icon">${icons[name] || '\u{1F3AD}'}</span>
+                <span class="rt-dict-role-name">${name}</span>
+            </div>
+            <div class="rt-dict-role-desc">${_escHtml(desc)}</div>
+        </div>
+    `).join('');
+}
+
+// ─── TTS ────────────────────────────────────────────────────────────────────
+
+function _playTts(text) {
+    // Stop any currently playing TTS
+    if (_ttsPlayer) {
+        _ttsPlayer.pause();
+        _ttsPlayer = null;
+    }
+    if (_ttsBlobUrl) {
+        URL.revokeObjectURL(_ttsBlobUrl);
+        _ttsBlobUrl = null;
+    }
+    // Remove active state from all TTS buttons
+    document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
+
+    // Clean text: remove think tags if any
+    let clean = text.replace(/<(?:seed:)?think>.*?<\/(?:seed:think|think)>\s*/gs, '').trim();
+    if (!clean) return;
+
+    fetch('/api/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, output_mode: 'file' })
+    })
+    .then(resp => {
+        if (!resp.ok) throw new Error('TTS request failed');
+        return resp.blob();
+    })
+    .then(blob => {
+        _ttsBlobUrl = URL.createObjectURL(blob);
+        _ttsPlayer = new Audio(_ttsBlobUrl);
+        _ttsPlayer.onended = () => {
+            document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
+            _ttsPlayer = null;
+            URL.revokeObjectURL(_ttsBlobUrl);
+            _ttsBlobUrl = null;
+        };
+        _ttsPlayer.play();
+    })
+    .catch(e => console.error('[RT] TTS error:', e));
 }
 
 // ─── Roster ─────────────────────────────────────────────────────────────────
@@ -467,9 +575,23 @@ function _appendMessage(entry) {
                  onerror="this.style.display='none'" style="border-color:${color}">` : ''}
             <span class="rt-msg-name" style="color:${color}">${entry.persona}</span>
             <span class="rt-msg-role">${entry.role}</span>
+            <button class="rt-tts-btn" title="Play TTS">\u{1F50A}</button>
         </div>
         <div class="rt-msg-content">${_escHtml(entry.content).replace(/\n/g, '<br>')}</div>
     `;
+    // Bind TTS button
+    const ttsBtn = div.querySelector('.rt-tts-btn');
+    ttsBtn.addEventListener('click', () => {
+        if (ttsBtn.classList.contains('rt-tts-playing')) {
+            // Stop if this one is playing
+            if (_ttsPlayer) { _ttsPlayer.pause(); _ttsPlayer = null; }
+            ttsBtn.classList.remove('rt-tts-playing');
+            return;
+        }
+        document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
+        ttsBtn.classList.add('rt-tts-playing');
+        _playTts(entry.content);
+    });
     transcript.appendChild(div);
     transcript.scrollTop = transcript.scrollHeight;
 }
@@ -776,8 +898,16 @@ function _injectStyles() {
     object-fit: cover; flex-shrink: 0;
 }
 .rt-msg-name { font-weight: 700; font-size: 0.85rem; text-transform: capitalize; }
-.rt-msg-role { font-size: 0.72rem; color: #888; }
+.rt-msg-role { font-size: 0.72rem; color: #888; flex: 1; }
 .rt-msg-content { font-size: 0.85rem; line-height: 1.6; color: #ccc; }
+.rt-tts-btn {
+    background: none; border: 1px solid transparent; color: #555; cursor: pointer;
+    font-size: 0.82rem; padding: 2px 6px; border-radius: 4px; transition: all 0.15s;
+    margin-left: auto; flex-shrink: 0;
+}
+.rt-tts-btn:hover { color: #4a9eff; border-color: rgba(74,158,255,0.3); background: rgba(74,158,255,0.06); }
+.rt-tts-btn.rt-tts-playing { color: #4a9eff; border-color: #4a9eff; animation: rt-tts-pulse 1.2s ease-in-out infinite; }
+@keyframes rt-tts-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
 .rt-system-msg {
     text-align: center; color: #666; font-size: 0.78rem; padding: 8px;
@@ -855,6 +985,42 @@ function _injectStyles() {
     .rt-topic-bar { padding: 8px 16px; }
     .rt-history-panel { width: calc(100% - 32px); right: 16px; }
 }
+
+/* Dictionary overlay */
+.rt-dict-overlay {
+    position: absolute; inset: 0; z-index: 100;
+    background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center;
+    backdrop-filter: blur(4px);
+}
+.rt-dict-panel {
+    background: #0d0d14; border: 1px solid #1a1a24; border-radius: 12px;
+    width: 520px; max-width: 90vw; max-height: 80vh; display: flex; flex-direction: column;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+}
+.rt-dict-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 16px 20px; border-bottom: 1px solid #1a1a24;
+}
+.rt-dict-header h3 { margin: 0; font-size: 1.1rem; color: #fff; }
+.rt-dict-close-btn {
+    background: none; border: none; color: #888; font-size: 1.2rem; cursor: pointer;
+    padding: 4px 8px; border-radius: 4px;
+}
+.rt-dict-close-btn:hover { color: #fff; background: rgba(255,255,255,0.06); }
+.rt-dict-body { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.rt-dict-card {
+    background: #111118; border: 1px solid #1a1a24; border-radius: 10px;
+    padding: 14px 16px; transition: border-color 0.15s;
+}
+.rt-dict-card:hover { border-color: #333; }
+.rt-dict-role-header { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.rt-dict-icon { font-size: 1.3rem; }
+.rt-dict-role-name { font-weight: 700; font-size: 0.95rem; color: #e0e0e0; }
+.rt-dict-role-desc { font-size: 0.82rem; color: #999; line-height: 1.5; }
+
+/* Dictionary button style */
+.rt-btn-dict { border-color: rgba(156,39,176,0.4); color: #ce93d8; }
+.rt-btn-dict:hover { background: rgba(156,39,176,0.1); border-color: rgba(156,39,176,0.6); }
 `;
     document.head.appendChild(style);
 }
