@@ -272,7 +272,7 @@ function _renderDict() {
 
 // ─── TTS ────────────────────────────────────────────────────────────────────
 
-function _playTts(text) {
+function _playTts(text, voiceOpts = {}, btnEl = null) {
     // Stop any currently playing TTS
     if (_ttsPlayer) {
         _ttsPlayer.pause();
@@ -282,23 +282,35 @@ function _playTts(text) {
         URL.revokeObjectURL(_ttsBlobUrl);
         _ttsBlobUrl = null;
     }
-    // Remove active state from all TTS buttons
-    document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
+    // Clear all button states
+    document.querySelectorAll('.rt-tts-btn.rt-tts-playing, .rt-tts-btn.rt-tts-loading').forEach(b => {
+        b.classList.remove('rt-tts-playing', 'rt-tts-loading');
+    });
 
     // Clean text: remove think tags if any
     let clean = text.replace(/<(?:seed:)?think>.*?<\/(?:seed:think|think)>\s*/gs, '').trim();
     if (!clean) return;
 
-    fetch('/api/tts', {
+    // Show loading state
+    if (btnEl) btnEl.classList.add('rt-tts-loading');
+
+    // Use /api/tts/preview with persona voice settings for per-persona voices
+    const payload = { text: clean };
+    if (voiceOpts.voice) payload.voice = voiceOpts.voice;
+    if (voiceOpts.pitch) payload.pitch = voiceOpts.pitch;
+    if (voiceOpts.speed) payload.speed = voiceOpts.speed;
+
+    fetch('/api/tts/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clean, output_mode: 'file' })
+        body: JSON.stringify(payload)
     })
     .then(resp => {
         if (!resp.ok) throw new Error('TTS request failed');
         return resp.blob();
     })
     .then(blob => {
+        if (btnEl) { btnEl.classList.remove('rt-tts-loading'); btnEl.classList.add('rt-tts-playing'); }
         _ttsBlobUrl = URL.createObjectURL(blob);
         _ttsPlayer = new Audio(_ttsBlobUrl);
         _ttsPlayer.onended = () => {
@@ -309,7 +321,10 @@ function _playTts(text) {
         };
         _ttsPlayer.play();
     })
-    .catch(e => console.error('[RT] TTS error:', e));
+    .catch(e => {
+        if (btnEl) btnEl.classList.remove('rt-tts-loading', 'rt-tts-playing');
+        console.error('[RT] TTS error:', e);
+    });
 }
 
 // ─── Roster ─────────────────────────────────────────────────────────────────
@@ -579,18 +594,17 @@ function _appendMessage(entry) {
         </div>
         <div class="rt-msg-content">${_escHtml(entry.content).replace(/\n/g, '<br>')}</div>
     `;
-    // Bind TTS button
+    // Bind TTS button with persona voice settings
     const ttsBtn = div.querySelector('.rt-tts-btn');
+    const voiceOpts = { voice: entry.voice || '', pitch: entry.pitch || 1.0, speed: entry.speed || 1.0 };
     ttsBtn.addEventListener('click', () => {
-        if (ttsBtn.classList.contains('rt-tts-playing')) {
-            // Stop if this one is playing
+        if (ttsBtn.classList.contains('rt-tts-playing') || ttsBtn.classList.contains('rt-tts-loading')) {
+            // Stop if this one is playing or loading
             if (_ttsPlayer) { _ttsPlayer.pause(); _ttsPlayer = null; }
-            ttsBtn.classList.remove('rt-tts-playing');
+            ttsBtn.classList.remove('rt-tts-playing', 'rt-tts-loading');
             return;
         }
-        document.querySelectorAll('.rt-tts-btn.rt-tts-playing').forEach(b => b.classList.remove('rt-tts-playing'));
-        ttsBtn.classList.add('rt-tts-playing');
-        _playTts(entry.content);
+        _playTts(entry.content, voiceOpts, ttsBtn);
     });
     transcript.appendChild(div);
     transcript.scrollTop = transcript.scrollHeight;
@@ -906,8 +920,10 @@ function _injectStyles() {
     margin-left: auto; flex-shrink: 0;
 }
 .rt-tts-btn:hover { color: #4a9eff; border-color: rgba(74,158,255,0.3); background: rgba(74,158,255,0.06); }
+.rt-tts-btn.rt-tts-loading { color: #ff9800; border-color: rgba(255,152,0,0.3); animation: rt-tts-spin 1s linear infinite; }
 .rt-tts-btn.rt-tts-playing { color: #4a9eff; border-color: #4a9eff; animation: rt-tts-pulse 1.2s ease-in-out infinite; }
 @keyframes rt-tts-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+@keyframes rt-tts-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
 .rt-system-msg {
     text-align: center; color: #666; font-size: 0.78rem; padding: 8px;

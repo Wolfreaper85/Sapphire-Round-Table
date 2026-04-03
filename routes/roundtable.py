@@ -237,6 +237,9 @@ async def get_roundtable_personas(**kwargs):
                 "trim_color": settings.get("trim_color", "#4a9eff"),
                 "llm_primary": settings.get("llm_primary", "auto"),
                 "llm_model": settings.get("llm_model", ""),
+                "voice": settings.get("voice", ""),
+                "pitch": settings.get("pitch", 1.0),
+                "speed": settings.get("speed", 1.0),
             })
         return {"personas": result}
     except Exception as e:
@@ -435,6 +438,9 @@ async def next_turn(**kwargs):
             "timestamp": datetime.now().isoformat(),
             "trim_color": persona_settings.get("trim_color", "#4a9eff"),
             "avatar": persona_data.get("avatar"),
+            "voice": persona_settings.get("voice", ""),
+            "pitch": persona_settings.get("pitch", 1.0),
+            "speed": persona_settings.get("speed", 1.0),
         }
         session["transcript"].append(entry)
         session["current_turn_index"] = turn_idx + 1
