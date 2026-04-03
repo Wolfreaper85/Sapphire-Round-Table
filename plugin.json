@@ -2,7 +2,7 @@
     "name": "round-table",
     "version": "1.0.0",
     "description": "Multi-persona group discussions — select AI personas, assign roles, and watch them debate topics together.",
-    "author": "Wolfreaper85",
+    "author": "Wolfreaper85 & Claude",
     "icon": "\u2694\uFE0F",
     "priority": 50,
     "capabilities": {

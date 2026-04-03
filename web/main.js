@@ -1,6 +1,7 @@
 // Round Table — main.js
 // Standalone plugin: multi-persona group discussions
 // Auto-loaded by Sapphire. Injects nav item + registers view.
+// Created by Wolfreaper85 & Claude
 
 import { registerView, switchView } from '/static/core/router.js';
 

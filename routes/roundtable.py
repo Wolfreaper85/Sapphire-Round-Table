@@ -2,6 +2,7 @@
 # Round Table — multi-persona discussion orchestration
 # Lightweight mode: no hooks, no memory saves, no tool calling.
 # Each persona's turn is a single LLM call with their system prompt + shared transcript.
+# Created by Wolfreaper85 & Claude
 # Sessions persist to SQLite so discussions survive restarts.
 
 import json
