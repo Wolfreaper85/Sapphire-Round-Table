@@ -297,8 +297,8 @@ function _playTts(text, voiceOpts = {}, btnEl = null) {
     // Use /api/tts/preview with persona voice settings for per-persona voices
     const payload = { text: clean };
     if (voiceOpts.voice) payload.voice = voiceOpts.voice;
-    if (voiceOpts.pitch) payload.pitch = voiceOpts.pitch;
-    if (voiceOpts.speed) payload.speed = voiceOpts.speed;
+    if (voiceOpts.pitch != null) payload.pitch = voiceOpts.pitch;
+    if (voiceOpts.speed != null) payload.speed = voiceOpts.speed;
 
     fetch('/api/tts/preview', {
         method: 'POST',
@@ -594,9 +594,17 @@ function _appendMessage(entry) {
         </div>
         <div class="rt-msg-content">${_escHtml(entry.content).replace(/\n/g, '<br>')}</div>
     `;
-    // Bind TTS button with persona voice settings
+    // Bind TTS button with persona voice settings (fall back to _allPersonas for old entries)
     const ttsBtn = div.querySelector('.rt-tts-btn');
-    const voiceOpts = { voice: entry.voice || '', pitch: entry.pitch || 1.0, speed: entry.speed || 1.0 };
+    let voice = entry.voice, pitch = entry.pitch, speed = entry.speed;
+    if (!voice && !isUser) {
+        const p = _allPersonas.find(pp => pp.name === entry.persona);
+        if (p) { voice = p.voice; pitch = p.pitch; speed = p.speed; }
+    }
+    const voiceOpts = {};
+    if (voice) voiceOpts.voice = voice;
+    if (pitch != null) voiceOpts.pitch = pitch;
+    if (speed != null) voiceOpts.speed = speed;
     ttsBtn.addEventListener('click', () => {
         if (ttsBtn.classList.contains('rt-tts-playing') || ttsBtn.classList.contains('rt-tts-loading')) {
             // Stop if this one is playing or loading
