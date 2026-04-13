@@ -600,12 +600,13 @@ function _appendMessage(entry) {
         </div>
         <div class="rt-msg-content">${_escHtml(entry.content).replace(/\n/g, '<br>')}</div>
     `;
-    // Bind TTS button with persona voice settings (fall back to _allPersonas for old entries)
+    // Bind TTS button — always prefer the persona's CURRENT voice settings so
+    // changing a voice in persona config updates playback for old entries too.
     const ttsBtn = div.querySelector('.rt-tts-btn');
     let voice = entry.voice, pitch = entry.pitch, speed = entry.speed;
-    if (!voice && !isUser) {
+    if (!isUser) {
         const p = _allPersonas.find(pp => pp.name === entry.persona);
-        if (p) { voice = p.voice; pitch = p.pitch; speed = p.speed; }
+        if (p && p.voice) { voice = p.voice; pitch = p.pitch; speed = p.speed; }
     }
     const voiceOpts = {};
     if (voice) voiceOpts.voice = voice;
