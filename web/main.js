@@ -58,6 +58,7 @@ let _paused = false;
 let _roleDescriptions = {};
 let _ttsPlayer = null;
 let _ttsBlobUrl = null;
+let _personaHasAvatar = {};  // persona_name → bool — prevents 404 spam for missing avatars
 
 // ─── Init ───────────────────────────────────────────────────────────────────
 
@@ -216,6 +217,7 @@ async function _loadPersonas() {
         const resp = await fetch(`${API}/personas`, { headers: { 'X-CSRF-Token': CSRF() } });
         const data = await resp.json();
         _allPersonas = data.personas || [];
+        _allPersonas.forEach(p => { _personaHasAvatar[p.name] = !!p.avatar; });
         _renderPool();
     } catch (e) { console.error('[RT] Failed to load personas:', e); }
 }
@@ -347,8 +349,7 @@ function _renderPool() {
     pool.innerHTML = available.map(p => `
         <div class="rt-persona-chip" draggable="true" data-name="${p.name}"
              style="border-color:${p.trim_color || '#4a9eff'}">
-            <img class="rt-chip-avatar" src="/api/personas/${p.name}/avatar"
-                 onerror="this.style.display='none'" style="border-color:${p.trim_color || '#4a9eff'}">
+            ${_avatarHTML(p.name, 'rt-chip-avatar', p.trim_color || '#4a9eff')}
             <span class="rt-chip-name">${p.name}</span>
         </div>
     `).join('');
@@ -387,8 +388,7 @@ function _renderRoster() {
     list.innerHTML = _roster.map((r, i) => `
         <div class="rt-roster-card" data-idx="${i}" draggable="true" style="border-left: 3px solid ${r.trim_color || '#4a9eff'}">
             <span class="rt-roster-rank">#${i + 1}</span>
-            <img class="rt-roster-avatar" src="/api/personas/${r.name}/avatar"
-                 onerror="this.style.display='none'" style="border-color:${r.trim_color || '#4a9eff'}">
+            ${_avatarHTML(r.name, 'rt-roster-avatar', r.trim_color || '#4a9eff')}
             <span class="rt-roster-name">${r.name}</span>
             <select class="rt-role-select" data-idx="${i}">
                 ${roles.map(role => `<option value="${role}" ${r.role === role ? 'selected' : ''}>${role}</option>`).join('')}
@@ -582,6 +582,18 @@ function _escHtml(s) {
     return d.innerHTML;
 }
 
+/** Return avatar <img> if persona has one, otherwise a colored initials circle.
+ *  Prevents 404 spam for personas without avatar files. */
+function _avatarHTML(name, cssClass, color) {
+    if (_personaHasAvatar[name]) {
+        return `<img class="${cssClass}" src="/api/personas/${_escHtml(name)}/avatar"
+                     onerror="this.style.display='none'" style="border-color:${color}">`;
+    }
+    const display = name || '?';
+    const initial = display.charAt(0).toUpperCase();
+    return `<span class="${cssClass} rt-avatar-initial" style="border-color:${color}; background:${color}22; color:${color}">${initial}</span>`;
+}
+
 function _appendMessage(entry) {
     const transcript = document.getElementById('rt-transcript');
     if (!transcript) return;
@@ -592,8 +604,7 @@ function _appendMessage(entry) {
     div.style.borderLeftColor = color;
     div.innerHTML = `
         <div class="rt-msg-header">
-            ${!isUser ? `<img class="rt-msg-avatar" src="/api/personas/${entry.persona}/avatar"
-                 onerror="this.style.display='none'" style="border-color:${color}">` : ''}
+            ${!isUser ? _avatarHTML(entry.persona, 'rt-msg-avatar', color) : ''}
             <span class="rt-msg-name" style="color:${color}">${entry.persona}</span>
             <span class="rt-msg-role">${entry.role}</span>
             <button class="rt-tts-btn" title="Play TTS">\u{1F50A}</button>
@@ -840,7 +851,7 @@ function _injectStyles() {
 /* Roster panel */
 .rt-roster-panel {
     width: 280px; min-width: 240px; border-right: 1px solid #1a1a24;
-    display: flex; flex-direction: column; overflow-y: auto;
+    display: flex; flex-direction: column; overflow: hidden;
     background: #08080e;
 }
 .rt-roster-title {
@@ -853,6 +864,7 @@ function _injectStyles() {
 }
 .rt-roster-list {
     padding: 8px 12px; min-height: 100px;
+    flex: 1 1 0; overflow-y: auto;
     border-bottom: 1px solid #1a1a24;
     transition: background 0.2s;
 }
@@ -872,6 +884,15 @@ function _injectStyles() {
     width: 28px; height: 28px; border-radius: 50%; border: 2px solid #4a9eff;
     object-fit: cover; flex-shrink: 0;
 }
+/* Initials fallback for personas without avatar files */
+.rt-avatar-initial {
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%; border: 2px solid #4a9eff; flex-shrink: 0;
+    font-weight: 700; text-transform: uppercase; box-sizing: border-box;
+}
+.rt-roster-avatar.rt-avatar-initial { width: 28px; height: 28px; font-size: 0.7rem; }
+.rt-chip-avatar.rt-avatar-initial { width: 20px; height: 20px; font-size: 0.6rem; border-width: 1.5px; }
+.rt-msg-avatar.rt-avatar-initial { width: 28px; height: 28px; font-size: 0.7rem; }
 .rt-roster-name { flex: 1; font-size: 0.82rem; font-weight: 600; color: #ddd; text-transform: capitalize; }
 .rt-role-select {
     background: #111118; border: 1px solid #222; color: #aaa; border-radius: 4px;
