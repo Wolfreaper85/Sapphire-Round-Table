@@ -191,13 +191,28 @@ function _bindEvents(el) {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); _interject(); }
     });
 
-    // Roster drop zone
+    // Roster drop zone — handles both new adds (from pool) AND reorder drops in empty space
     const rosterList = el.querySelector('#rt-roster-list');
     rosterList.addEventListener('dragover', e => { e.preventDefault(); rosterList.classList.add('rt-drop-hover'); });
     rosterList.addEventListener('dragleave', () => rosterList.classList.remove('rt-drop-hover'));
     rosterList.addEventListener('drop', e => {
         e.preventDefault();
         rosterList.classList.remove('rt-drop-hover');
+
+        // Reorder drop in empty area = move to end of roster
+        const reorderIdxStr = e.dataTransfer.getData('text/roster-idx');
+        if (reorderIdxStr !== '') {
+            const fromIdx = parseInt(reorderIdxStr);
+            if (!isNaN(fromIdx) && fromIdx !== _roster.length - 1) {
+                const [moved] = _roster.splice(fromIdx, 1);
+                _roster.push(moved);
+                _roster.forEach((r, i) => r.order = i);
+                _renderRoster();
+            }
+            return;
+        }
+
+        // New add from persona pool
         const name = e.dataTransfer.getData('text/plain');
         if (name && !_roster.find(r => r.name === name)) {
             const p = _allPersonas.find(pp => pp.name === name);
@@ -413,21 +428,52 @@ function _renderRoster() {
             e.dataTransfer.setData('text/roster-idx', card.dataset.idx);
             card.classList.add('rt-dragging');
         });
-        card.addEventListener('dragend', () => card.classList.remove('rt-dragging'));
-        card.addEventListener('dragover', e => { e.preventDefault(); card.classList.add('rt-reorder-hover'); });
-        card.addEventListener('dragleave', () => card.classList.remove('rt-reorder-hover'));
-        card.addEventListener('drop', e => {
+        card.addEventListener('dragend', () => {
+            card.classList.remove('rt-dragging');
+            // Clean any stray indicators
+            list.querySelectorAll('.rt-roster-card').forEach(c =>
+                c.classList.remove('rt-reorder-before', 'rt-reorder-after'));
+        });
+        // Show an insert indicator above or below based on mouse Y
+        card.addEventListener('dragover', e => {
+            // Only show reorder indicator if we're dragging a roster card (not a pool chip)
+            if (!e.dataTransfer.types.includes('text/roster-idx')) return;
+            // Don't indicate a drop position on the source card itself
+            if (card.classList.contains('rt-dragging')) return;
             e.preventDefault();
             e.stopPropagation();
-            card.classList.remove('rt-reorder-hover');
-            const fromIdx = parseInt(e.dataTransfer.getData('text/roster-idx'));
-            const toIdx = parseInt(card.dataset.idx);
-            if (!isNaN(fromIdx) && fromIdx !== toIdx) {
-                const [moved] = _roster.splice(fromIdx, 1);
-                _roster.splice(toIdx, 0, moved);
-                _roster.forEach((r, i) => r.order = i);
-                _renderRoster();
-            }
+            const rect = card.getBoundingClientRect();
+            const dropBefore = e.clientY < rect.top + rect.height / 2;
+            card.classList.toggle('rt-reorder-before', dropBefore);
+            card.classList.toggle('rt-reorder-after', !dropBefore);
+        });
+        card.addEventListener('dragleave', () => {
+            card.classList.remove('rt-reorder-before', 'rt-reorder-after');
+        });
+        card.addEventListener('drop', e => {
+            const reorderIdxStr = e.dataTransfer.getData('text/roster-idx');
+            if (reorderIdxStr === '') return;  // pool chip drop — let it bubble to rosterList
+
+            e.preventDefault();
+            e.stopPropagation();
+            const dropBefore = card.classList.contains('rt-reorder-before');
+            card.classList.remove('rt-reorder-before', 'rt-reorder-after');
+
+            const fromIdx = parseInt(reorderIdxStr);
+            const cardIdx = parseInt(card.dataset.idx);
+            if (isNaN(fromIdx) || isNaN(cardIdx)) return;
+
+            // Target slot: above this card or below it
+            let targetIdx = dropBefore ? cardIdx : cardIdx + 1;
+            // Dropping on self (either side) = no-op
+            if (fromIdx === cardIdx || targetIdx === fromIdx || targetIdx === fromIdx + 1) return;
+
+            const [moved] = _roster.splice(fromIdx, 1);
+            // Adjust target if we removed from before it
+            if (fromIdx < targetIdx) targetIdx -= 1;
+            _roster.splice(targetIdx, 0, moved);
+            _roster.forEach((r, i) => r.order = i);
+            _renderRoster();
         });
     });
 }
@@ -878,7 +924,9 @@ function _injectStyles() {
 }
 .rt-roster-card:hover { background: #15151f; }
 .rt-roster-card.rt-dragging { opacity: 0.4; }
-.rt-roster-card.rt-reorder-hover { box-shadow: 0 -2px 0 #4a9eff; }
+/* Insert indicator lines during reorder drag */
+.rt-roster-card.rt-reorder-before { box-shadow: 0 -3px 0 #4a9eff; }
+.rt-roster-card.rt-reorder-after { box-shadow: 0 3px 0 #4a9eff; }
 .rt-roster-rank { font-size: 0.7rem; color: #666; font-weight: 700; min-width: 20px; }
 .rt-roster-avatar {
     width: 28px; height: 28px; border-radius: 50%; border: 2px solid #4a9eff;
