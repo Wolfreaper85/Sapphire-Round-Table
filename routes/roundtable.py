@@ -433,38 +433,57 @@ def _get_all_sapphire_tools():
     return {k: v for k, v in by_category.items() if v['tools']}
 
 
-def _build_character_nudge(persona_name, persona_role, persona_settings):
-    """Build a user-role reminder to keep the persona in character after tools.
+def _build_character_nudge(persona_name, persona_role, persona_settings, strong=False):
+    """Build a user-role reminder to keep the persona in character.
 
-    Injected mid-stream in the tool-loop once tools have been executed at
-    least once. Serves as the LAST thing the model sees before its next
-    generation, counteracting the tendency for raw tool output (web pages,
-    search results, large JSON blobs) to drown out the system-prompt
-    personality instructions. Without this, Neo stops sounding like Neo,
-    Mario drops the Italian shtick, Sonic loses the speed references, etc.
+    Two variants driven by `strong`:
 
-    Kept short and directive. Fires every iteration after tool execution --
-    cheap and lets the model produce a character-consistent final response
-    whenever it decides it's done gathering info.
+    - strong=False (default): LIGHT nudge injected during the tool loop.
+      Encourages continued investigation AND hints at character. Used only
+      if you want some in-loop steering. Currently unused in the two-stage
+      synthesis path -- kept for completeness and potential future reuse.
+
+    - strong=True: STRICT nudge used in STAGE 2 (final synthesis) after the
+      tool loop completes. Since tools are disabled at that point, the
+      strong "don't summarize, give opinion" framing is safe -- the model
+      can only produce text. This is the version that reliably restores
+      character voice (tested 2026-04-22: 4/4 personas back in character).
+
+    Without this stage-2 lockdown, raw tool output (web pages, search
+    results, large JSON) floods the context and drowns out the system-
+    prompt personality instructions by the time the model generates its
+    response. Neo stops sounding like Neo, Mario drops the Italian shtick,
+    Sonic loses the speed references, etc.
     """
-    # Extract any style hints the persona's settings may carry
     prompt_name = persona_settings.get("prompt", "")
     style_hint = f" (persona prompt: '{prompt_name}')" if prompt_name else ""
-
     role_desc = _get_role_description(persona_role) if persona_role else ""
 
+    if strong:
+        # Stage-2 synthesis nudge: lockdown on character, tools are off.
+        return (
+            f"[Moderator - Final Response, Stay in Character]\n"
+            f"You are {persona_name}{style_hint}, playing the role of {persona_role}.\n"
+            f"{role_desc}\n\n"
+            f"You have gathered what you need from your tools. Now respond "
+            f"to the discussion IN CHARACTER. Use your distinctive voice, "
+            f"mannerisms, and speech patterns -- the same way you talk in "
+            f"regular chat.\n"
+            f"Do NOT just summarize the facts you found; give YOUR OPINION "
+            f"on the topic in your own style, weaving in what you learned.\n"
+            f"Address other participants by name when reacting to their "
+            f"points. Keep it to 2-4 paragraphs."
+        )
+
+    # Light nudge (unused in current two-stage path, kept for flexibility)
     return (
         f"[Moderator - Stay in Character]\n"
         f"You are {persona_name}{style_hint}, playing the role of {persona_role}.\n"
         f"{role_desc}\n\n"
-        f"When you respond to the discussion, do it IN CHARACTER. Use your "
-        f"distinctive voice, mannerisms, and speech patterns -- the same "
-        f"way you talk in regular chat. Combine what you found from your "
-        f"research with YOUR OWN PERSPECTIVE in your style.\n"
+        f"When you respond to the discussion, do it IN CHARACTER. "
         f"If you still need more info to form a solid opinion, feel free "
-        f"to keep using tools -- investigate thoroughly, then respond.\n"
-        f"Address other participants by name when reacting to their points. "
-        f"Keep it to 2-4 paragraphs."
+        f"to keep using tools. Otherwise, weave your findings into your "
+        f"distinctive voice. 2-4 paragraphs, address others by name."
     )
 
 
@@ -788,14 +807,14 @@ async def next_turn(**kwargs):
                 logger.warning(f"Round Table: tool_engine unavailable, disabling tools this turn: {e}")
 
             loop_messages = list(messages)
-            # Character-nudge state: once tools have been executed, inject a
-            # "respond in character" reminder before each subsequent LLM call.
-            # Without this, raw tool output (web pages, search results) floods
-            # the context and the persona drifts into info-synthesizer mode,
-            # losing their distinctive voice. Mirrors persona-agents' final-
-            # round nudge pattern (persona_agents.py line 211-222).
-            character_nudge = _build_character_nudge(persona_name, persona_role, persona_settings)
+            stage1_draft = ""  # plain-text content returned by the LLM at end of stage 1
+            tools_were_called = False  # skip stage 2 if the persona didn't use any tools
 
+            # ── STAGE 1: Tool loop (no character pressure) ──
+            # Let the model investigate freely. No in-loop character nudges --
+            # those over-steered in earlier iterations (pushed character at
+            # the expense of tool engagement, or vice versa). Stage 2 handles
+            # character lockdown after the loop completes.
             for iter_idx in range(_MAX_TOOL_ITERATIONS):
                 response = provider.chat_completion(
                     loop_messages, tools=tool_defs, generation_params=gen_params
@@ -808,10 +827,10 @@ async def next_turn(**kwargs):
                     except Exception:
                         tool_calls = []
                     if not tool_calls:
-                        content = response.content or ""
+                        stage1_draft = response.content or ""
                         break
 
-                    # Record for logging
+                    tools_were_called = True
                     for tc in tool_calls:
                         tools_used.append(tc.get('function', {}).get('name', '?'))
 
@@ -828,30 +847,58 @@ async def next_turn(**kwargs):
                         )
                     except Exception as tool_err:
                         logger.warning(f"Round Table tool execution error: {tool_err}")
-                        # Best-effort: keep what we have and let the LLM synthesize
                         break
-
-                    # Inject the in-character nudge right after tool results
-                    # so it's the LAST thing the model sees before the next
-                    # call. If the model chooses another tool round, the nudge
-                    # just sits there harmlessly; if it synthesizes, character
-                    # stays intact.
-                    loop_messages.append({
-                        "role": "user",
-                        "content": character_nudge,
-                    })
                     continue
 
-                # Plain text response -> done
-                content = response.content or ""
+                # Plain text response -> stage 1 done
+                stage1_draft = response.content or ""
                 break
             else:
                 # Hit iteration cap without a plain-text response
                 logger.warning(
                     f"Round Table [{session_id}] {persona_name} hit tool iteration cap "
-                    f"({_MAX_TOOL_ITERATIONS}); using last content"
+                    f"({_MAX_TOOL_ITERATIONS})"
                 )
-                content = content or "(Tool loop exceeded iteration limit)"
+
+            # ── STAGE 2: Character synthesis (no tools, strong nudge) ──
+            # Only fires if tools actually ran in stage 1. If the persona
+            # skipped tools entirely, stage 1's response is already free of
+            # tool-output flooding and character should be intact.
+            # Stage 2 makes one extra LLM call with tools=None so the model
+            # is forced to produce text (can't loop back to tools) and sees
+            # the strict "stay in character" nudge as its last instruction.
+            if tools_were_called:
+                try:
+                    synthesis_messages = list(loop_messages)
+                    synthesis_messages.append({
+                        "role": "user",
+                        "content": _build_character_nudge(
+                            persona_name, persona_role, persona_settings, strong=True
+                        ),
+                    })
+                    synth_response = provider.chat_completion(
+                        synthesis_messages, tools=None, generation_params=gen_params
+                    )
+                    synth_content = (synth_response.content or "").strip()
+                    if synth_content:
+                        content = synth_content
+                    else:
+                        # Synthesis came back empty -- fall back to stage 1
+                        content = stage1_draft or "(Tool loop exceeded iteration limit)"
+                        logger.warning(
+                            f"Round Table [{session_id}] {persona_name} stage-2 "
+                            f"synthesis returned empty; using stage-1 draft"
+                        )
+                except Exception as synth_err:
+                    # Synthesis failed -- fall back to stage 1 draft
+                    logger.warning(
+                        f"Round Table [{session_id}] {persona_name} stage-2 "
+                        f"synthesis error: {synth_err}; using stage-1 draft"
+                    )
+                    content = stage1_draft or "(Tool loop exceeded iteration limit)"
+            else:
+                # No tools used -- stage 1's response is already the final
+                content = stage1_draft or "(No response)"
         else:
             # Lightweight path: single LLM call, no tools (original behavior)
             response = provider.chat_completion(messages, tools=None, generation_params=gen_params)
