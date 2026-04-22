@@ -433,6 +433,40 @@ def _get_all_sapphire_tools():
     return {k: v for k, v in by_category.items() if v['tools']}
 
 
+def _build_character_nudge(persona_name, persona_role, persona_settings):
+    """Build a user-role reminder to keep the persona in character after tools.
+
+    Injected mid-stream in the tool-loop once tools have been executed at
+    least once. Serves as the LAST thing the model sees before its next
+    generation, counteracting the tendency for raw tool output (web pages,
+    search results, large JSON blobs) to drown out the system-prompt
+    personality instructions. Without this, Neo stops sounding like Neo,
+    Mario drops the Italian shtick, Sonic loses the speed references, etc.
+
+    Kept short and directive. Fires every iteration after tool execution --
+    cheap and lets the model produce a character-consistent final response
+    whenever it decides it's done gathering info.
+    """
+    # Extract any style hints the persona's settings may carry
+    prompt_name = persona_settings.get("prompt", "")
+    style_hint = f" (persona prompt: '{prompt_name}')" if prompt_name else ""
+
+    role_desc = _get_role_description(persona_role) if persona_role else ""
+
+    return (
+        f"[Moderator - Stay in Character]\n"
+        f"You are {persona_name}{style_hint}, playing the role of {persona_role}.\n"
+        f"{role_desc}\n\n"
+        f"Now that you have what you need from your tools, respond to the "
+        f"discussion IN CHARACTER. Use your distinctive voice, mannerisms, "
+        f"and speech patterns -- the same way you talk in regular chat. "
+        f"Do NOT just summarize the facts you found; give YOUR OPINION on "
+        f"the topic in your own style.\n"
+        f"Address other participants by name when reacting to their points. "
+        f"Keep it to 2-4 paragraphs."
+    )
+
+
 def _resolve_tools_for_turn(session, persona_settings):
     """Given a session and the current-turn persona's settings, return the
     tool definitions to pass to chat_completion, plus the allowed-tools name set.
@@ -753,6 +787,14 @@ async def next_turn(**kwargs):
                 logger.warning(f"Round Table: tool_engine unavailable, disabling tools this turn: {e}")
 
             loop_messages = list(messages)
+            # Character-nudge state: once tools have been executed, inject a
+            # "respond in character" reminder before each subsequent LLM call.
+            # Without this, raw tool output (web pages, search results) floods
+            # the context and the persona drifts into info-synthesizer mode,
+            # losing their distinctive voice. Mirrors persona-agents' final-
+            # round nudge pattern (persona_agents.py line 211-222).
+            character_nudge = _build_character_nudge(persona_name, persona_role, persona_settings)
+
             for iter_idx in range(_MAX_TOOL_ITERATIONS):
                 response = provider.chat_completion(
                     loop_messages, tools=tool_defs, generation_params=gen_params
@@ -787,6 +829,16 @@ async def next_turn(**kwargs):
                         logger.warning(f"Round Table tool execution error: {tool_err}")
                         # Best-effort: keep what we have and let the LLM synthesize
                         break
+
+                    # Inject the in-character nudge right after tool results
+                    # so it's the LAST thing the model sees before the next
+                    # call. If the model chooses another tool round, the nudge
+                    # just sits there harmlessly; if it synthesizes, character
+                    # stays intact.
+                    loop_messages.append({
+                        "role": "user",
+                        "content": character_nudge,
+                    })
                     continue
 
                 # Plain text response -> done
