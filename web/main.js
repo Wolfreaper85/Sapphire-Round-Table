@@ -769,6 +769,56 @@ function _updateControls() {
 
 // ─── Transcript rendering ───────────────────────────────────────────────────
 
+// ─── Tool chip rendering (UI indicator for tool usage per turn) ────────────
+
+// Map a tool name to a category for color/icon assignment. Order matters —
+// more-specific patterns first so "memory_remember" hits 'memory' not 'utility'.
+function _toolCategory(toolName) {
+    if (!toolName) return 'utility';
+    const n = toolName.toLowerCase();
+    // Destructive first -- these get warning color regardless of other category
+    if (/run_command|shell|exec_|delete_|remove_|clear_|purge_|ha_activate|ha_set_|post_|tweet_|email_|discord_send|delegate_task|sub_delegate|send_message/.test(n)) {
+        return 'destructive';
+    }
+    if (/web_search|research_topic|get_site_links|website_status/.test(n)) return 'web-search';
+    if (/get_website|get_wikipedia|tandem_/.test(n)) return 'web-fetch';
+    if (/get_images|get_youtube|image_/.test(n)) return 'media';
+    if (/memory_|vault_|save_memory|search_memory|recall_memory|shared_context/.test(n)) return 'memory';
+    if (/create_event|list_events|create_goal|create_habit|take_note|award_xp|focus_|daily_plan/.test(n)) return 'mission-control';
+    if (/get_time|get_date|get_weather|calculate|convert_/.test(n)) return 'utility';
+    return 'utility';
+}
+
+const _TOOL_CAT_ICON = {
+    'web-search': '\u{1F50D}',
+    'web-fetch': '\u{1F4C4}',
+    'media': '\u{1F3AC}',
+    'memory': '\u{1F9E0}',
+    'mission-control': '\u{1F5D3}\u{FE0F}',
+    'utility': '\u{1F527}',
+    'destructive': '\u{26A0}\u{FE0F}',
+};
+
+// Count duplicates and render chips like "web_search ×2"
+function _renderToolChips(toolsUsed) {
+    if (!Array.isArray(toolsUsed) || toolsUsed.length === 0) return '';
+    const counts = {};
+    const order = [];
+    for (const t of toolsUsed) {
+        if (!counts[t]) { counts[t] = 0; order.push(t); }
+        counts[t]++;
+    }
+    const chips = order.map(name => {
+        const cat = _toolCategory(name);
+        const icon = _TOOL_CAT_ICON[cat] || _TOOL_CAT_ICON.utility;
+        const count = counts[name];
+        const countBadge = count > 1 ? ` \u{00D7}${count}` : '';
+        const destructiveTag = cat === 'destructive' ? ' rt-chip-destructive' : '';
+        return `<span class="rt-tool-chip rt-chip-${cat}${destructiveTag}" title="${_escAttr(name)}${cat === 'destructive' ? ' (has side effects)' : ''}">${icon} ${_escHtml(name)}${countBadge}</span>`;
+    }).join('');
+    return `<div class="rt-tool-chips"><span class="rt-tool-chips-label">\u{1F527} Used:</span>${chips}</div>`;
+}
+
 function _escHtml(s) {
     const d = document.createElement('div');
     d.textContent = s;
@@ -795,6 +845,7 @@ function _appendMessage(entry) {
     const div = document.createElement('div');
     div.className = `rt-message ${isUser ? 'rt-message-user' : ''}`;
     div.style.borderLeftColor = color;
+    const toolChipsHTML = _renderToolChips(entry.tools_used);
     div.innerHTML = `
         <div class="rt-msg-header">
             ${!isUser ? _avatarHTML(entry.persona, 'rt-msg-avatar', color) : ''}
@@ -802,6 +853,7 @@ function _appendMessage(entry) {
             <span class="rt-msg-role">${entry.role}</span>
             <button class="rt-tts-btn" title="Play TTS">\u{1F50A}</button>
         </div>
+        ${toolChipsHTML}
         <div class="rt-msg-content">${_escHtml(entry.content).replace(/\n/g, '<br>')}</div>
     `;
     // Bind TTS button — always prefer the persona's CURRENT voice settings so
@@ -887,17 +939,22 @@ async function _loadHistory() {
             let toolBadge = '';
             if (d.tools_enabled) {
                 if (d.tools_mode === 'blanket') {
-                    toolBadge = `<span class="rt-history-tool-badge rt-history-tool-blanket" title="${d.blanket_tool_count} tools">\u{1F3DB}\u{FE0F} Blanket (${d.blanket_tool_count})</span>`;
+                    toolBadge = `<span class="rt-history-tool-badge rt-history-tool-blanket" title="${d.blanket_tool_count} tools available this session">\u{1F3DB}\u{FE0F} Blanket (${d.blanket_tool_count})</span>`;
                 } else {
                     toolBadge = `<span class="rt-history-tool-badge rt-history-tool-persona" title="Each persona uses their own toolset">\u{1F527} Persona</span>`;
                 }
             }
+            // Total tool-call count across all turns this session
+            const callCount = d.total_tool_calls || 0;
+            const callBadge = (d.tools_enabled && callCount > 0)
+                ? `<span class="rt-history-tool-count" title="Total tool calls across all turns">\u{1F527} ${callCount} call${callCount === 1 ? '' : 's'}</span>`
+                : '';
             return `
                 <div class="rt-history-card" data-id="${d.id}">
                     <div class="rt-history-info">
                         <span class="rt-history-status">${statusIcon}</span>
                         <div class="rt-history-details">
-                            <div class="rt-history-topic">${_escHtml(d.topic)}${toolBadge}</div>
+                            <div class="rt-history-topic">${_escHtml(d.topic)}${toolBadge}${callBadge}</div>
                             <div class="rt-history-meta">${d.personas.join(', ')} \u{2022} ${d.message_count} msgs \u{2022} R${d.current_round} \u{2022} ${date}</div>
                         </div>
                     </div>
@@ -1360,6 +1417,56 @@ function _injectStyles() {
 .rt-msg-name { font-weight: 700; font-size: 0.85rem; text-transform: capitalize; }
 .rt-msg-role { font-size: 0.72rem; color: #888; flex: 1; }
 .rt-msg-content { font-size: 0.85rem; line-height: 1.6; color: #ccc; }
+
+/* ── Tool chip indicators (per-turn tool usage) ── */
+.rt-tool-chips {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    margin: 4px 0 8px 38px;  /* align roughly with content after avatar */
+    font-size: 0.72rem;
+}
+.rt-tool-chips-label {
+    color: #666; margin-right: 2px; user-select: none;
+}
+.rt-tool-chip {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 2px 7px; border-radius: 10px;
+    font-size: 0.7rem; font-weight: 500;
+    border: 1px solid; cursor: default;
+    transition: filter 0.15s;
+}
+.rt-tool-chip:hover { filter: brightness(1.25); }
+
+/* Color-coded by category */
+.rt-chip-web-search {
+    background: rgba(79,195,247,0.08); border-color: rgba(79,195,247,0.35); color: #4fc3f7;
+}
+.rt-chip-web-fetch {
+    background: rgba(129,199,132,0.08); border-color: rgba(129,199,132,0.35); color: #81c784;
+}
+.rt-chip-media {
+    background: rgba(186,104,200,0.08); border-color: rgba(186,104,200,0.35); color: #ba68c8;
+}
+.rt-chip-memory {
+    background: rgba(255,213,79,0.08); border-color: rgba(255,213,79,0.35); color: #ffd54f;
+}
+.rt-chip-mission-control {
+    background: rgba(255,112,67,0.08); border-color: rgba(255,112,67,0.35); color: #ff8a65;
+}
+.rt-chip-utility {
+    background: rgba(158,158,158,0.08); border-color: rgba(158,158,158,0.35); color: #bdbdbd;
+}
+.rt-chip-destructive {
+    background: rgba(239,83,80,0.12); border-color: rgba(239,83,80,0.5); color: #ef5350;
+    font-weight: 600;
+}
+
+/* History card — tool call summary */
+.rt-history-tool-count {
+    display: inline-block; margin-left: 6px;
+    font-size: 0.7rem; color: #888;
+    padding: 1px 6px; border-radius: 4px;
+    background: rgba(128,128,128,0.1);
+}
 .rt-tts-btn {
     background: none; border: 1px solid transparent; color: #555; cursor: pointer;
     font-size: 0.82rem; padding: 2px 6px; border-radius: 4px; transition: all 0.15s;

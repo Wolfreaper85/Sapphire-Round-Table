@@ -601,6 +601,14 @@ async def list_discussions(**kwargs):
                 blanket = json.loads(rd.get("blanket_tools") or "[]")
             except Exception:
                 blanket = []
+            # Total tool-call count across the whole session (sum of tools_used
+            # on each transcript entry). Gives the history UI a glance summary
+            # of how tool-heavy a past discussion was.
+            total_tool_calls = sum(
+                len(entry.get("tools_used") or [])
+                for entry in transcript
+                if isinstance(entry, dict)
+            )
             result.append({
                 "id": r["id"],
                 "topic": r["topic"],
@@ -612,6 +620,7 @@ async def list_discussions(**kwargs):
                 "tools_enabled": bool(rd.get("tools_enabled", 0)),
                 "tools_mode": rd.get("tools_mode") or "persona",
                 "blanket_tool_count": len(blanket),
+                "total_tool_calls": total_tool_calls,
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             })
