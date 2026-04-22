@@ -60,6 +60,13 @@ let _ttsPlayer = null;
 let _ttsBlobUrl = null;
 let _personaHasAvatar = {};  // persona_name → bool — prevents 404 spam for missing avatars
 
+// Tools state
+let _toolsEnabled = false;
+let _toolsMode = 'persona';          // 'persona' | 'blanket'
+let _blanketTools = [];              // list of tool names currently selected
+let _toolCategories = [];            // cached response from /tools
+let _pickerTempSelection = null;     // staged selection inside the picker modal
+
 // ─── Init ───────────────────────────────────────────────────────────────────
 
 function _initRoundTable(el) {
@@ -70,6 +77,7 @@ function _initRoundTable(el) {
     _loadPersonas();
     _loadProviders();
     _loadRoles();
+    _loadPreset();  // restore last-used blanket toolset for quick reuse
 }
 
 function _buildLayout() {
@@ -78,6 +86,7 @@ function _buildLayout() {
             <h1 class="rt-title">\u{2694}\u{FE0F} Round Table</h1>
             <div class="rt-history-group">
                 <button class="rt-btn rt-btn-dict" id="rt-dict-btn" title="Role dictionary">\u{1F4D6} Roles</button>
+                <button class="rt-btn rt-btn-howto" id="rt-howto-btn" title="How Round Table works">\u{2753} How to Use</button>
                 <button class="rt-btn rt-btn-history" id="rt-history-btn" title="Past discussions">\u{1F4DA} History</button>
                 <button class="rt-btn rt-btn-new" id="rt-new-btn" title="New discussion">\u{2795} New</button>
             </div>
@@ -93,6 +102,33 @@ function _buildLayout() {
                 </div>
             </div>
         </header>
+
+        <!-- Tools configuration row -->
+        <div class="rt-tools-bar">
+            <label class="rt-tools-toggle">
+                <span class="rt-tools-label">\u{1F527} Tools:</span>
+                <button type="button" class="rt-tools-switch" id="rt-tools-switch" data-on="0" aria-label="Toggle tools">
+                    <span class="rt-tools-switch-track"><span class="rt-tools-switch-thumb"></span></span>
+                    <span class="rt-tools-switch-text">OFF</span>
+                </button>
+            </label>
+            <div class="rt-tools-options" id="rt-tools-options" style="display:none">
+                <label class="rt-tools-radio">
+                    <input type="radio" name="rt-tools-mode" value="persona" checked>
+                    <span>Persona toolsets</span>
+                    <span class="rt-tools-hint">(each persona uses their own)</span>
+                </label>
+                <label class="rt-tools-radio">
+                    <input type="radio" name="rt-tools-mode" value="blanket">
+                    <span>Blanket toolset</span>
+                    <span class="rt-blanket-status" id="rt-blanket-status" style="display:none">
+                        <span class="rt-blanket-count" id="rt-blanket-count">0 tools selected</span>
+                        <span class="rt-blanket-sep">\u{00B7}</span>
+                        <a href="#" class="rt-blanket-edit" id="rt-blanket-edit">edit</a>
+                    </span>
+                </label>
+            </div>
+        </div>
 
         <div class="rt-topic-bar">
             <input type="text" class="rt-topic-input" id="rt-topic" placeholder="Enter a discussion topic..." maxlength="500">
@@ -145,6 +181,66 @@ function _buildLayout() {
                 </div>
             </div>
         </div>
+
+        <!-- Tool Picker Overlay -->
+        <div class="rt-picker-overlay" id="rt-picker-overlay" style="display:none">
+            <div class="rt-picker-panel">
+                <div class="rt-picker-header">
+                    <h3>\u{1F527} Select Tools for This Session</h3>
+                    <button class="rt-picker-close-btn" id="rt-picker-close">\u{2715}</button>
+                </div>
+                <div class="rt-picker-toolbar">
+                    <button class="rt-btn rt-btn-sm" id="rt-picker-select-all">Select all</button>
+                    <button class="rt-btn rt-btn-sm" id="rt-picker-clear-all">Clear all</button>
+                    <span class="rt-picker-count-global" id="rt-picker-count-global">0 selected</span>
+                </div>
+                <div class="rt-picker-body" id="rt-picker-body">
+                    <div class="rt-loading">Loading tools...</div>
+                </div>
+                <div class="rt-picker-footer">
+                    <button class="rt-btn" id="rt-picker-cancel">Cancel</button>
+                    <button class="rt-btn rt-btn-start" id="rt-picker-save">Save Selection</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- How to Use Overlay -->
+        <div class="rt-howto-overlay" id="rt-howto-overlay" style="display:none">
+            <div class="rt-howto-panel">
+                <div class="rt-howto-header">
+                    <h3>\u{2753} How Round Table Works</h3>
+                    <button class="rt-howto-close-btn" id="rt-howto-close">\u{2715}</button>
+                </div>
+                <div class="rt-howto-body">
+                    <h4>Basics</h4>
+                    <p>Round Table is a group discussion between your AI personas. Add at least 2 personas to the roster, give them roles, set a topic, and start. Each persona takes a turn responding to the discussion so far.</p>
+
+                    <h4>\u{1F4D6} Roles</h4>
+                    <p>Each persona gets a role (Leader, Advisor, Devil's Advocate, etc.) that shapes how they contribute. Click the <strong>Roles</strong> button to see what each role does. Pick a role mix that makes for a good debate.</p>
+
+                    <h4>LLM Mode</h4>
+                    <ul>
+                        <li><strong>Per-Persona LLM</strong> &mdash; each persona uses their own configured LLM provider.</li>
+                        <li><strong>Single LLM</strong> &mdash; all personas use the same chosen provider (faster, uniform style).</li>
+                    </ul>
+
+                    <h4>\u{1F527} Tools</h4>
+                    <p>By default, Round Table runs in <em>lightweight mode</em> &mdash; no tool calling, no memory saves. Just conversation. Turn on Tools when you want personas to actually search the web, look things up, or take action during the discussion.</p>
+                    <p><strong>Persona toolsets</strong>: each persona uses whatever toolset is configured in their persona settings. Good when your personas already have appropriate tools.</p>
+                    <p><strong>Blanket toolset</strong>: pick a specific list of tools that everyone in the discussion gets access to for this session. Use this when you want focused capabilities (e.g., only web search and Wikipedia). Your last picked list is remembered for next time.</p>
+                    <p><strong>Tip</strong>: clicking the "Blanket" radio opens the tool picker. Click "edit" next to the count to re-open it and adjust.</p>
+
+                    <h4>\u{26A0}\u{FE0F} Side Effects</h4>
+                    <p>Some tools have side effects (shell commands, memory writes, calendar creates, sending messages). They're marked with a <span class="rt-warn-badge">\u{26A0}\u{FE0F}</span> badge in the picker. Think before enabling them in a free-form discussion.</p>
+
+                    <h4>Interject</h4>
+                    <p>Any time, type into the bottom bar to interject. This starts a new round and the personas respond to your message.</p>
+
+                    <h4>Speed Note</h4>
+                    <p>Tool calls add latency &mdash; a turn with web searches can take 20-60 seconds instead of 3-5. Keep the tool list tight if you want the discussion to flow.</p>
+                </div>
+            </div>
+        </div>
     `;
 }
 
@@ -167,6 +263,48 @@ function _bindEvents(el) {
     el.querySelector('#rt-dict-overlay').addEventListener('click', e => {
         if (e.target.classList.contains('rt-dict-overlay')) e.target.style.display = 'none';
     });
+
+    // How to Use
+    el.querySelector('#rt-howto-btn').addEventListener('click', () => {
+        document.getElementById('rt-howto-overlay').style.display = '';
+    });
+    el.querySelector('#rt-howto-close').addEventListener('click', () => {
+        document.getElementById('rt-howto-overlay').style.display = 'none';
+    });
+    el.querySelector('#rt-howto-overlay').addEventListener('click', e => {
+        if (e.target.classList.contains('rt-howto-overlay')) e.target.style.display = 'none';
+    });
+
+    // Tools master toggle
+    el.querySelector('#rt-tools-switch').addEventListener('click', () => _toggleToolsOnOff());
+
+    // Tools mode radios
+    el.querySelectorAll('input[name="rt-tools-mode"]').forEach(radio => {
+        radio.addEventListener('change', () => {
+            _toolsMode = radio.value;
+            if (radio.value === 'blanket' && radio.checked) {
+                // Selecting Blanket radio opens the picker (Option C from design)
+                _openToolPicker();
+            }
+            _updateBlanketStatus();
+        });
+    });
+
+    // "edit" link next to the blanket count
+    el.querySelector('#rt-blanket-edit').addEventListener('click', e => {
+        e.preventDefault();
+        _openToolPicker();
+    });
+
+    // Tool picker modal
+    el.querySelector('#rt-picker-close').addEventListener('click', () => _closeToolPicker(false));
+    el.querySelector('#rt-picker-cancel').addEventListener('click', () => _closeToolPicker(false));
+    el.querySelector('#rt-picker-save').addEventListener('click', () => _closeToolPicker(true));
+    el.querySelector('#rt-picker-overlay').addEventListener('click', e => {
+        if (e.target.classList.contains('rt-picker-overlay')) _closeToolPicker(false);
+    });
+    el.querySelector('#rt-picker-select-all').addEventListener('click', () => _pickerSelectAll(true));
+    el.querySelector('#rt-picker-clear-all').addEventListener('click', () => _pickerSelectAll(false));
 
     // History & New
     el.querySelector('#rt-history-btn').addEventListener('click', () => _toggleHistory());
@@ -488,6 +626,12 @@ async function _startDiscussion() {
     const mode = document.querySelector('input[name="rt-llm-mode"]:checked')?.value || 'per_persona';
     const provider = document.getElementById('rt-provider-select')?.value || 'auto';
 
+    // Guard: if blanket mode enabled but no tools picked, prompt user
+    if (_toolsEnabled && _toolsMode === 'blanket' && _blanketTools.length === 0) {
+        alert('You chose Blanket toolset but haven\'t selected any tools. Click the Blanket radio or "edit" to pick tools, or switch to Persona toolsets.');
+        return;
+    }
+
     try {
         const resp = await fetch(`${API}/start`, {
             method: 'POST',
@@ -498,6 +642,9 @@ async function _startDiscussion() {
                 llm_mode: mode,
                 force_provider: mode === 'single' ? provider : '',
                 force_model: '',
+                tools_enabled: _toolsEnabled,
+                tools_mode: _toolsMode,
+                blanket_tools: _toolsMode === 'blanket' ? _blanketTools : [],
             })
         });
         const data = await resp.json();
@@ -736,12 +883,21 @@ async function _loadHistory() {
         list.innerHTML = discussions.map(d => {
             const date = d.updated_at ? new Date(d.updated_at).toLocaleDateString() : '';
             const statusIcon = d.status === 'active' ? '\u{1F7E2}' : '\u{26AA}';
+            // Tool mode badge — only shown if tools were enabled for this session
+            let toolBadge = '';
+            if (d.tools_enabled) {
+                if (d.tools_mode === 'blanket') {
+                    toolBadge = `<span class="rt-history-tool-badge rt-history-tool-blanket" title="${d.blanket_tool_count} tools">\u{1F3DB}\u{FE0F} Blanket (${d.blanket_tool_count})</span>`;
+                } else {
+                    toolBadge = `<span class="rt-history-tool-badge rt-history-tool-persona" title="Each persona uses their own toolset">\u{1F527} Persona</span>`;
+                }
+            }
             return `
                 <div class="rt-history-card" data-id="${d.id}">
                     <div class="rt-history-info">
                         <span class="rt-history-status">${statusIcon}</span>
                         <div class="rt-history-details">
-                            <div class="rt-history-topic">${_escHtml(d.topic)}</div>
+                            <div class="rt-history-topic">${_escHtml(d.topic)}${toolBadge}</div>
                             <div class="rt-history-meta">${d.personas.join(', ')} \u{2022} ${d.message_count} msgs \u{2022} R${d.current_round} \u{2022} ${date}</div>
                         </div>
                     </div>
@@ -838,6 +994,212 @@ function _newDiscussion() {
     _renderRoster();
     _renderPool();
     _updateControls();
+}
+
+// ─── Tools: toggle, preset, picker ──────────────────────────────────────────
+
+async function _loadPreset() {
+    try {
+        const resp = await fetch(`${API}/preset`, {
+            headers: { 'X-CSRF-Token': CSRF() }
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (Array.isArray(data.last_blanket_tools)) {
+            _blanketTools = data.last_blanket_tools;
+            _updateBlanketStatus();
+        }
+    } catch (e) {
+        console.debug('[RT] Preset load skipped:', e);
+    }
+}
+
+function _toggleToolsOnOff() {
+    _toolsEnabled = !_toolsEnabled;
+    const sw = document.getElementById('rt-tools-switch');
+    const opts = document.getElementById('rt-tools-options');
+    if (sw) {
+        sw.dataset.on = _toolsEnabled ? '1' : '0';
+        const txt = sw.querySelector('.rt-tools-switch-text');
+        if (txt) txt.textContent = _toolsEnabled ? 'ON' : 'OFF';
+    }
+    if (opts) opts.style.display = _toolsEnabled ? '' : 'none';
+    _updateBlanketStatus();
+}
+
+function _updateBlanketStatus() {
+    const status = document.getElementById('rt-blanket-status');
+    const count = document.getElementById('rt-blanket-count');
+    if (!status || !count) return;
+    const show = _toolsEnabled && _toolsMode === 'blanket' && _blanketTools.length > 0;
+    status.style.display = show ? '' : 'none';
+    count.textContent = `\u{2713} ${_blanketTools.length} tool${_blanketTools.length === 1 ? '' : 's'} selected`;
+}
+
+async function _openToolPicker() {
+    // Ensure Tools master is ON and mode=blanket when picker opens
+    if (!_toolsEnabled) {
+        _toggleToolsOnOff();
+    }
+    _toolsMode = 'blanket';
+    const blanketRadio = document.querySelector('input[name="rt-tools-mode"][value="blanket"]');
+    if (blanketRadio && !blanketRadio.checked) blanketRadio.checked = true;
+
+    const overlay = document.getElementById('rt-picker-overlay');
+    const body = document.getElementById('rt-picker-body');
+    if (!overlay || !body) return;
+
+    overlay.style.display = '';
+    // Stage a working copy of the current selection
+    _pickerTempSelection = new Set(_blanketTools);
+
+    // Load tool catalog if not cached
+    if (_toolCategories.length === 0) {
+        body.innerHTML = '<div class="rt-loading">Loading tools...</div>';
+        try {
+            const resp = await fetch(`${API}/tools`, {
+                headers: { 'X-CSRF-Token': CSRF() }
+            });
+            const data = await resp.json();
+            _toolCategories = data.categories || [];
+        } catch (e) {
+            console.error('[RT] Tool list load failed:', e);
+            body.innerHTML = '<div class="rt-empty">Failed to load tools.</div>';
+            return;
+        }
+    }
+
+    _renderPicker();
+    _updatePickerCount();
+}
+
+function _closeToolPicker(save) {
+    const overlay = document.getElementById('rt-picker-overlay');
+    if (!overlay) return;
+    if (save && _pickerTempSelection) {
+        _blanketTools = Array.from(_pickerTempSelection).sort();
+        // Persist selection to backend so it auto-restores next session
+        fetch(`${API}/preset`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF() },
+            body: JSON.stringify({ tools: _blanketTools })
+        }).catch(e => console.debug('[RT] preset save error:', e));
+    }
+    _pickerTempSelection = null;
+    overlay.style.display = 'none';
+    _updateBlanketStatus();
+}
+
+function _renderPicker() {
+    const body = document.getElementById('rt-picker-body');
+    if (!body) return;
+
+    if (_toolCategories.length === 0) {
+        body.innerHTML = '<div class="rt-empty">No tools found.</div>';
+        return;
+    }
+
+    const html = _toolCategories.map((cat, i) => {
+        const rows = cat.tools.map(t => {
+            const checked = _pickerTempSelection.has(t.name) ? 'checked' : '';
+            const badge = t.destructive
+                ? `<span class="rt-warn-badge" title="This tool has side effects or is irreversible">\u{26A0}\u{FE0F}</span>`
+                : '';
+            const desc = t.description ? `<div class="rt-tool-desc" title="${_escAttr(t.description)}">${_escText(t.description)}</div>` : '';
+            return `<label class="rt-tool-row" data-tool-name="${_escAttr(t.name)}">
+                <input type="checkbox" ${checked} data-tool-check="${_escAttr(t.name)}">
+                <div class="rt-tool-info">
+                    <div class="rt-tool-name">${_escText(t.name)} ${badge}</div>
+                    ${desc}
+                </div>
+            </label>`;
+        }).join('');
+
+        return `<div class="rt-picker-cat" data-cat-id="${_escAttr(cat.id)}">
+            <div class="rt-picker-cat-head">
+                <span class="rt-picker-cat-title">${_escText(cat.label)}</span>
+                <span class="rt-picker-cat-count" id="rt-cat-count-${i}">0 / ${cat.tools.length}</span>
+                <span class="rt-picker-cat-actions">
+                    <button type="button" class="rt-cat-mini-btn" data-cat-select="${_escAttr(cat.id)}">all</button>
+                    <button type="button" class="rt-cat-mini-btn" data-cat-clear="${_escAttr(cat.id)}">none</button>
+                </span>
+            </div>
+            <div class="rt-picker-cat-body">${rows}</div>
+        </div>`;
+    }).join('');
+
+    body.innerHTML = html;
+
+    // Bind checkbox events
+    body.querySelectorAll('input[data-tool-check]').forEach(cb => {
+        cb.addEventListener('change', e => {
+            e.stopPropagation();
+            const name = cb.dataset.toolCheck;
+            if (cb.checked) _pickerTempSelection.add(name);
+            else _pickerTempSelection.delete(name);
+            _updatePickerCount();
+        });
+    });
+
+    // Bind category "all" / "none" buttons
+    body.querySelectorAll('[data-cat-select]').forEach(btn => {
+        btn.addEventListener('click', e => {
+            e.stopPropagation();
+            const catId = btn.dataset.catSelect;
+            _pickerCatToggle(catId, true);
+        });
+    });
+    body.querySelectorAll('[data-cat-clear]').forEach(btn => {
+        btn.addEventListener('click', e => {
+            e.stopPropagation();
+            const catId = btn.dataset.catClear;
+            _pickerCatToggle(catId, false);
+        });
+    });
+}
+
+function _pickerCatToggle(catId, select) {
+    const cat = _toolCategories.find(c => c.id === catId);
+    if (!cat) return;
+    for (const t of cat.tools) {
+        if (select) _pickerTempSelection.add(t.name);
+        else _pickerTempSelection.delete(t.name);
+    }
+    _renderPicker();
+    _updatePickerCount();
+}
+
+function _pickerSelectAll(select) {
+    for (const cat of _toolCategories) {
+        for (const t of cat.tools) {
+            if (select) _pickerTempSelection.add(t.name);
+            else _pickerTempSelection.delete(t.name);
+        }
+    }
+    _renderPicker();
+    _updatePickerCount();
+}
+
+function _updatePickerCount() {
+    const globalEl = document.getElementById('rt-picker-count-global');
+    if (globalEl) {
+        globalEl.textContent = `${_pickerTempSelection.size} selected`;
+    }
+    _toolCategories.forEach((cat, i) => {
+        const el = document.getElementById(`rt-cat-count-${i}`);
+        if (el) {
+            const n = cat.tools.filter(t => _pickerTempSelection.has(t.name)).length;
+            el.textContent = `${n} / ${cat.tools.length}`;
+        }
+    });
+}
+
+// Small HTML-escape helpers for the picker (avoid XSS from tool names/descriptions)
+function _escText(s) {
+    return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+}
+function _escAttr(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
 // ─── Styles ─────────────────────────────────────────────────────────────────
@@ -1123,6 +1485,192 @@ function _injectStyles() {
 /* Dictionary button style */
 .rt-btn-dict { border-color: rgba(156,39,176,0.4); color: #ce93d8; }
 .rt-btn-dict:hover { background: rgba(156,39,176,0.1); border-color: rgba(156,39,176,0.6); }
+
+/* How to Use button */
+.rt-btn-howto { border-color: rgba(100,181,246,0.4); color: #90caf9; }
+.rt-btn-howto:hover { background: rgba(100,181,246,0.1); border-color: rgba(100,181,246,0.6); }
+
+/* ── Tools config bar ── */
+.rt-tools-bar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 8px 14px; background: #0a0a10;
+    border-top: 1px solid #1a1a24; border-bottom: 1px solid #1a1a24;
+    flex-wrap: wrap;
+}
+.rt-tools-toggle { display: flex; align-items: center; gap: 8px; }
+.rt-tools-label { color: #999; font-size: 0.85rem; font-weight: 600; }
+.rt-tools-switch {
+    background: transparent; border: none; cursor: pointer;
+    display: flex; align-items: center; gap: 8px; padding: 2px 6px;
+}
+.rt-tools-switch-track {
+    position: relative; width: 36px; height: 18px;
+    background: #2a2a3a; border-radius: 10px; transition: background 0.2s;
+    display: inline-block;
+}
+.rt-tools-switch-thumb {
+    position: absolute; top: 2px; left: 2px;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #888; transition: all 0.2s;
+}
+.rt-tools-switch[data-on="1"] .rt-tools-switch-track { background: rgba(0,240,255,0.3); }
+.rt-tools-switch[data-on="1"] .rt-tools-switch-thumb { left: 20px; background: #00f0ff; }
+.rt-tools-switch-text {
+    font-size: 0.75rem; color: #888; font-weight: 600; min-width: 28px;
+}
+.rt-tools-switch[data-on="1"] .rt-tools-switch-text { color: #00f0ff; }
+
+.rt-tools-options { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.rt-tools-radio {
+    display: flex; align-items: center; gap: 6px; color: #ccc; font-size: 0.85rem;
+    cursor: pointer;
+}
+.rt-tools-radio input { cursor: pointer; }
+.rt-tools-hint { color: #666; font-size: 0.75rem; }
+.rt-blanket-status {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: #00f0ff; font-size: 0.8rem;
+}
+.rt-blanket-count { color: #4caf50; font-weight: 600; }
+.rt-blanket-sep { color: #666; }
+.rt-blanket-edit { color: #00f0ff; text-decoration: underline; cursor: pointer; }
+.rt-blanket-edit:hover { color: #7dffff; }
+
+/* ── Tool Picker modal ── */
+.rt-picker-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100;
+}
+.rt-picker-panel {
+    background: #0f0f16; border: 1px solid #2a2a3a; border-radius: 12px;
+    width: 90%; max-width: 820px; max-height: 85vh;
+    display: flex; flex-direction: column;
+    box-shadow: 0 10px 40px rgba(0,240,255,0.15);
+}
+.rt-picker-header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 18px; border-bottom: 1px solid #1a1a24;
+}
+.rt-picker-header h3 { margin: 0; color: #e0e0e0; font-size: 1.05rem; }
+.rt-picker-close-btn {
+    background: none; border: none; color: #888; font-size: 1.4rem;
+    cursor: pointer; padding: 0 6px;
+}
+.rt-picker-close-btn:hover { color: #e0e0e0; }
+.rt-picker-toolbar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 18px; border-bottom: 1px solid #1a1a24;
+}
+.rt-picker-count-global {
+    margin-left: auto; color: #4caf50; font-weight: 600; font-size: 0.85rem;
+}
+.rt-picker-body {
+    flex: 1; overflow-y: auto; padding: 10px 18px;
+}
+.rt-picker-footer {
+    display: flex; justify-content: flex-end; gap: 10px;
+    padding: 12px 18px; border-top: 1px solid #1a1a24;
+}
+.rt-picker-cat {
+    margin-bottom: 14px; border: 1px solid #1a1a24; border-radius: 8px;
+    overflow: hidden;
+}
+.rt-picker-cat-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; background: #14141c; cursor: pointer;
+    user-select: none;
+}
+.rt-picker-cat-head:hover { background: #1a1a24; }
+.rt-picker-cat-title { font-weight: 600; color: #ccc; font-size: 0.9rem; }
+.rt-picker-cat-count { color: #888; font-size: 0.75rem; margin-left: auto; margin-right: 10px; }
+.rt-picker-cat-actions {
+    display: flex; gap: 6px;
+}
+.rt-cat-mini-btn {
+    background: transparent; color: #888; border: 1px solid #2a2a3a;
+    font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer;
+}
+.rt-cat-mini-btn:hover { color: #e0e0e0; border-color: #444; }
+.rt-picker-cat-body {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px;
+    padding: 8px 12px; background: #0a0a10;
+}
+.rt-tool-row {
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 6px 0; cursor: pointer;
+    border-bottom: 1px solid transparent;
+}
+.rt-tool-row:hover { background: rgba(255,255,255,0.02); }
+.rt-tool-row input { margin-top: 3px; cursor: pointer; }
+.rt-tool-info { flex: 1; min-width: 0; }
+.rt-tool-name {
+    font-size: 0.82rem; color: #e0e0e0; font-weight: 500;
+    display: flex; align-items: center; gap: 6px;
+}
+.rt-tool-desc {
+    font-size: 0.72rem; color: #888; margin-top: 2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rt-warn-badge {
+    display: inline-block; font-size: 0.7rem;
+    padding: 1px 5px; border-radius: 3px;
+    background: rgba(255,152,0,0.15); color: #ffb74d;
+    border: 1px solid rgba(255,152,0,0.35);
+}
+@media (max-width: 640px) {
+    .rt-picker-cat-body { grid-template-columns: 1fr; }
+}
+
+/* ── How to Use modal ── */
+.rt-howto-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100;
+}
+.rt-howto-panel {
+    background: #0f0f16; border: 1px solid #2a2a3a; border-radius: 12px;
+    width: 90%; max-width: 640px; max-height: 85vh;
+    display: flex; flex-direction: column;
+    box-shadow: 0 10px 40px rgba(100,181,246,0.15);
+}
+.rt-howto-header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 14px 18px; border-bottom: 1px solid #1a1a24;
+}
+.rt-howto-header h3 { margin: 0; color: #e0e0e0; font-size: 1.05rem; }
+.rt-howto-close-btn {
+    background: none; border: none; color: #888; font-size: 1.4rem;
+    cursor: pointer; padding: 0 6px;
+}
+.rt-howto-close-btn:hover { color: #e0e0e0; }
+.rt-howto-body {
+    padding: 16px 22px; overflow-y: auto; color: #ccc;
+    font-size: 0.88rem; line-height: 1.6;
+}
+.rt-howto-body h4 {
+    color: #90caf9; margin: 16px 0 6px 0; font-size: 0.95rem;
+}
+.rt-howto-body h4:first-child { margin-top: 0; }
+.rt-howto-body p { margin: 4px 0 8px 0; }
+.rt-howto-body ul { margin: 4px 0 8px 20px; padding: 0; }
+.rt-howto-body li { margin: 3px 0; }
+.rt-howto-body strong { color: #e0e0e0; }
+.rt-howto-body em { color: #a0a0a0; }
+
+/* ── History card tool mode badge ── */
+.rt-history-tool-badge {
+    display: inline-block; font-size: 0.7rem; padding: 1px 6px;
+    border-radius: 4px; margin-left: 6px;
+}
+.rt-history-tool-persona {
+    background: rgba(76,175,80,0.15); color: #81c784;
+    border: 1px solid rgba(76,175,80,0.35);
+}
+.rt-history-tool-blanket {
+    background: rgba(0,240,255,0.15); color: #00f0ff;
+    border: 1px solid rgba(0,240,255,0.35);
+}
 `;
     document.head.appendChild(style);
 }

@@ -1,7 +1,8 @@
 # routes/roundtable.py
 # Round Table — multi-persona discussion orchestration
-# Lightweight mode: no hooks, no memory saves, no tool calling.
-# Each persona's turn is a single LLM call with their system prompt + shared transcript.
+# Default mode: lightweight -- no hooks, no memory saves, no tool calling.
+# Optional mode: per-session tool calling (persona toolsets OR user-picked blanket).
+# Each persona's turn is one LLM call (+ bounded tool loop when tools are enabled).
 # Created by Wolfreaper85 & Claude
 # Sessions persist to SQLite so discussions survive restarts.
 
@@ -11,6 +12,47 @@ import sqlite3
 import uuid
 from datetime import datetime
 from pathlib import Path
+
+# Maximum tool-call iterations per turn when tools are enabled.
+# Keeps turns bounded so a runaway tool loop can't stall the discussion.
+_MAX_TOOL_ITERATIONS = 5
+
+# Tools considered destructive/side-effect-having. Shown with a warning badge
+# in the blanket picker UI so users know what they're enabling.
+_DESTRUCTIVE_TOOL_PATTERNS = (
+    'run_command', 'shell', 'exec_',
+    'save_memory', 'memory_remember', 'memory_diary', 'vault_write',
+    'delete_', 'remove_', 'clear_', 'purge_',
+    'delegate_task', 'sub_delegate', 'send_message',
+    'create_event', 'create_habit', 'create_goal', 'award_xp',
+    'post_', 'tweet_', 'email_', 'discord_send',
+    'ha_activate', 'ha_set_',
+)
+
+# Categories for grouping tools in the blanket picker. Matches the main
+# Toolset Editor conventions where possible.
+_TOOL_CATEGORIES = [
+    ('web', 'Web & Research', ('web_search', 'get_website', 'get_wikipedia',
+        'research_topic', 'get_site_links', 'get_images', 'get_youtube_transcript',
+        'website_status')),
+    ('tandem', 'Tandem Browser', ('tandem_',)),
+    ('memory', 'Memory & Knowledge', ('memory_', 'vault_', 'save_memory',
+        'search_memory', 'recall_memory', 'get_recent_memories', 'delete_memory',
+        'shared_context_')),
+    ('mission_control', 'Mission Control', ('create_event', 'list_events',
+        'update_event', 'delete_event', 'create_goal', 'list_goals', 'update_goal',
+        'create_habit', 'toggle_habit', 'take_note', 'create_daily_plan',
+        'manage_daily_plan', 'start_focus', 'stop_focus', 'award_xp',
+        'list_bulletins', 'promote_rule', 'save_learned_rule')),
+    ('system', 'System & Shell', ('run_command', 'system_', 'exec_')),
+    ('network', 'Network', ('ping', 'network_', 'get_ip', 'port_')),
+    ('smarthome', 'Smart Home', ('ha_', 'home_assistant')),
+    ('agents', 'Agents / Delegation', ('delegate_task', 'sub_delegate',
+        'check_delegates', 'get_delegate_result', 'cancel_delegate',
+        'send_message', 'shared_context_')),
+    ('utility', 'Utility', ('get_time', 'get_date', 'get_weather', 'calculate',
+        'convert_')),
+]
 
 logger = logging.getLogger(__name__)
 
@@ -49,11 +91,14 @@ def _get_conn():
 
 
 _tables_created = False
+_migration_done = False
 
 def _ensure_tables():
     """Create tables if needed. Idempotent."""
-    global _tables_created
+    global _tables_created, _migration_done
     if _tables_created:
+        if not _migration_done:
+            _run_migration()
         return
     try:
         conn = _get_conn()
@@ -69,6 +114,9 @@ def _ensure_tables():
                 llm_mode TEXT DEFAULT 'per_persona',
                 force_provider TEXT DEFAULT '',
                 force_model TEXT DEFAULT '',
+                tools_enabled INTEGER DEFAULT 0,
+                tools_mode TEXT DEFAULT 'persona',
+                blanket_tools TEXT DEFAULT '[]',
                 created_at TEXT,
                 updated_at TEXT
             )
@@ -76,8 +124,33 @@ def _ensure_tables():
         conn.commit()
         conn.close()
         _tables_created = True
+        _run_migration()
     except Exception as e:
         logger.error(f"Round Table DB init error: {e}")
+
+
+def _run_migration():
+    """Add tool-config columns for sessions created before the tool feature."""
+    global _migration_done
+    if _migration_done:
+        return
+    try:
+        conn = _get_conn()
+        for col, coltype, default in [
+            ('tools_enabled', 'INTEGER', '0'),
+            ('tools_mode', 'TEXT', "'persona'"),
+            ('blanket_tools', 'TEXT', "'[]'"),
+        ]:
+            try:
+                conn.execute(f'ALTER TABLE discussions ADD COLUMN {col} {coltype} DEFAULT {default}')
+            except Exception:
+                pass  # column already exists
+        conn.commit()
+        conn.close()
+        _migration_done = True
+    except Exception as e:
+        logger.error(f"Round Table migration error: {e}")
+        _migration_done = True  # don't retry forever
 
 
 def _save_session(session):
@@ -88,14 +161,19 @@ def _save_session(session):
         conn.execute('''
             INSERT OR REPLACE INTO discussions
             (id, topic, roster, transcript, current_round, current_turn_index,
-             status, llm_mode, force_provider, force_model, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             status, llm_mode, force_provider, force_model,
+             tools_enabled, tools_mode, blanket_tools,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ''', (
             session["id"], session["topic"],
             json.dumps(session["roster"]), json.dumps(session["transcript"]),
             session["current_round"], session["current_turn_index"],
             session["status"], session.get("llm_mode", "per_persona"),
             session.get("force_provider", ""), session.get("force_model", ""),
+            1 if session.get("tools_enabled") else 0,
+            session.get("tools_mode", "persona"),
+            json.dumps(session.get("blanket_tools", [])),
             session.get("created_at", datetime.now().isoformat()),
             datetime.now().isoformat()
         ))
@@ -114,6 +192,13 @@ def _load_session(session_id):
         conn.close()
         if not row:
             return None
+        # New columns may be missing on rows from before the migration -- use
+        # defensive access via dict conversion so older sessions still load.
+        row_dict = dict(row)
+        try:
+            blanket = json.loads(row_dict.get("blanket_tools") or "[]")
+        except Exception:
+            blanket = []
         return {
             "id": row["id"],
             "topic": row["topic"],
@@ -125,6 +210,9 @@ def _load_session(session_id):
             "llm_mode": row["llm_mode"] or "per_persona",
             "force_provider": row["force_provider"] or "",
             "force_model": row["force_model"] or "",
+            "tools_enabled": bool(row_dict.get("tools_enabled", 0)),
+            "tools_mode": row_dict.get("tools_mode") or "persona",
+            "blanket_tools": blanket,
             "created_at": row["created_at"],
         }
     except Exception as e:
@@ -221,6 +309,189 @@ def _load_persona_prompt(persona_settings):
     return content
 
 
+# ─── Tool loading + preset storage ──────────────────────────────────────────
+
+def _find_plugin_state_dir():
+    """Find the user/plugin_state directory regardless of install layout."""
+    for i in range(6):
+        candidate = Path(__file__).parents[i] / "user" / "plugin_state"
+        if candidate.exists():
+            return candidate
+    fallback = Path(__file__).parent.parent.parent.parent / "user" / "plugin_state"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def _preset_file():
+    """Location of the persisted last-used blanket toolset preset."""
+    return _find_plugin_state_dir() / "round-table.json"
+
+
+def _load_preset():
+    """Load the last-used blanket toolset. Returns list of tool names, empty if none."""
+    try:
+        p = _preset_file()
+        if not p.exists():
+            return []
+        with p.open('r', encoding='utf-8') as f:
+            data = json.load(f)
+        tools = data.get('last_blanket_tools', [])
+        if isinstance(tools, list):
+            return [str(t) for t in tools]
+        return []
+    except Exception as e:
+        logger.debug(f"Preset load error: {e}")
+        return []
+
+
+def _save_preset(tools):
+    """Persist the list of tool names as the last-used blanket toolset."""
+    try:
+        p = _preset_file()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        data = {}
+        if p.exists():
+            try:
+                with p.open('r', encoding='utf-8') as f:
+                    data = json.load(f) or {}
+            except Exception:
+                data = {}
+        data['last_blanket_tools'] = list(tools)
+        with p.open('w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        logger.error(f"Preset save error: {e}")
+
+
+def _is_destructive(tool_name):
+    """Heuristic: does this tool have side effects or irreversible behavior?"""
+    if not tool_name:
+        return False
+    lower = tool_name.lower()
+    return any(pat in lower for pat in _DESTRUCTIVE_TOOL_PATTERNS)
+
+
+def _categorize_tool(tool_name):
+    """Bucket a tool into one of _TOOL_CATEGORIES. Returns category id."""
+    if not tool_name:
+        return 'utility'
+    lower = tool_name.lower()
+    for cat_id, _label, patterns in _TOOL_CATEGORIES:
+        if any(lower.startswith(p) or p in lower for p in patterns):
+            return cat_id
+    return 'utility'
+
+
+def _get_all_sapphire_tools():
+    """Enumerate all tool functions registered in Sapphire, grouped by category.
+
+    Pulls from function_manager's complete catalog -- same source the persona
+    toolset editor uses. Returns a dict keyed by category id.
+    """
+    try:
+        from core.api_fastapi import get_system
+        system = get_system()
+        fm = system.llm_chat.function_manager
+    except Exception as e:
+        logger.error(f"Could not access function_manager: {e}")
+        return {}
+
+    # Build category index
+    by_category = {cat_id: {'label': label, 'tools': []} for cat_id, label, _ in _TOOL_CATEGORIES}
+
+    # Walk every registered tool definition
+    seen = set()
+    try:
+        for mod_name, mod_info in (fm.function_modules or {}).items():
+            tool_defs = mod_info.get('tools') or []
+            plugin_name = mod_info.get('_plugin') or ''
+            for td in tool_defs:
+                fn = td.get('function', td)
+                name = fn.get('name', '')
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                desc = fn.get('description', '') or ''
+                if len(desc) > 200:
+                    desc = desc[:197] + '...'
+                cat_id = _categorize_tool(name)
+                by_category.setdefault(cat_id, {'label': cat_id.title(), 'tools': []})
+                by_category[cat_id]['tools'].append({
+                    'name': name,
+                    'description': desc,
+                    'plugin': plugin_name,
+                    'destructive': _is_destructive(name),
+                })
+    except Exception as e:
+        logger.error(f"Tool enumeration error: {e}")
+
+    # Sort within categories alphabetically
+    for cat in by_category.values():
+        cat['tools'].sort(key=lambda t: t['name'])
+
+    # Drop empty categories so UI doesn't show empty sections
+    return {k: v for k, v in by_category.items() if v['tools']}
+
+
+def _resolve_tools_for_turn(session, persona_settings):
+    """Given a session and the current-turn persona's settings, return the
+    tool definitions to pass to chat_completion, plus the allowed-tools name set.
+
+    Returns (tool_defs, allowed_names) or (None, None) if tools are disabled.
+    """
+    if not session.get("tools_enabled"):
+        return None, None
+
+    try:
+        from core.api_fastapi import get_system
+        system = get_system()
+        fm = system.llm_chat.function_manager
+    except Exception as e:
+        logger.warning(f"Round Table tool resolve: could not get function_manager: {e}")
+        return None, None
+
+    mode = session.get("tools_mode", "persona")
+
+    if mode == "blanket":
+        allowed_names = set(session.get("blanket_tools") or [])
+    else:
+        # Persona mode -- load THIS persona's toolset definition
+        toolset_name = persona_settings.get("toolset", "")
+        if not toolset_name:
+            return None, None
+        try:
+            from core.toolsets.toolset_manager import toolset_manager
+            toolset_def = toolset_manager.get_toolset(toolset_name)
+            if not toolset_def:
+                logger.debug(f"Round Table: toolset '{toolset_name}' not found, skipping tools for this turn")
+                return None, None
+            fn_list = toolset_def.get("functions") or toolset_def.get("tools") or []
+            allowed_names = set(fn_list)
+        except Exception as e:
+            logger.warning(f"Round Table: could not load toolset '{toolset_name}': {e}")
+            return None, None
+
+    if not allowed_names:
+        return None, None
+
+    # Filter function_manager's definitions to just these names
+    tool_defs = []
+    try:
+        for mod_info in (fm.function_modules or {}).values():
+            for td in (mod_info.get('tools') or []):
+                fn = td.get('function', td)
+                if fn.get('name') in allowed_names:
+                    tool_defs.append(td)
+    except Exception as e:
+        logger.warning(f"Round Table: tool def lookup error: {e}")
+        return None, None
+
+    if not tool_defs:
+        return None, None
+
+    return tool_defs, allowed_names
+
+
 # ─── API Handlers ───────────────────────────────────────────────────────────
 
 async def get_roundtable_personas(**kwargs):
@@ -278,14 +549,20 @@ async def list_discussions(**kwargs):
     try:
         conn = _get_conn()
         rows = conn.execute(
-            "SELECT id, topic, status, current_round, created_at, updated_at, roster, transcript "
+            "SELECT id, topic, status, current_round, created_at, updated_at, roster, transcript, "
+            "tools_enabled, tools_mode, blanket_tools "
             "FROM discussions ORDER BY updated_at DESC LIMIT 50"
         ).fetchall()
         conn.close()
         result = []
         for r in rows:
+            rd = dict(r)
             roster = json.loads(r["roster"]) if r["roster"] else []
             transcript = json.loads(r["transcript"]) if r["transcript"] else []
+            try:
+                blanket = json.loads(rd.get("blanket_tools") or "[]")
+            except Exception:
+                blanket = []
             result.append({
                 "id": r["id"],
                 "topic": r["topic"],
@@ -294,6 +571,9 @@ async def list_discussions(**kwargs):
                 "persona_count": len(roster),
                 "message_count": len(transcript),
                 "personas": [p.get("name", "") for p in roster[:5]],
+                "tools_enabled": bool(rd.get("tools_enabled", 0)),
+                "tools_mode": rd.get("tools_mode") or "persona",
+                "blanket_tool_count": len(blanket),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             })
@@ -331,10 +611,23 @@ async def start_discussion(**kwargs):
     force_provider = body.get("force_provider", "")
     force_model = body.get("force_model", "")
 
+    # Tool configuration (all optional, default to lightweight/off)
+    tools_enabled = bool(body.get("tools_enabled", False))
+    tools_mode = body.get("tools_mode", "persona")  # 'persona' | 'blanket'
+    if tools_mode not in ("persona", "blanket"):
+        tools_mode = "persona"
+    blanket_tools = body.get("blanket_tools") or []
+    if not isinstance(blanket_tools, list):
+        blanket_tools = []
+    # Only keep string tool names
+    blanket_tools = [str(t) for t in blanket_tools if isinstance(t, str) and t.strip()]
+
     if not topic:
         return {"error": "Topic is required"}
     if len(roster) < 2:
         return {"error": "At least 2 personas are required"}
+    if tools_enabled and tools_mode == "blanket" and not blanket_tools:
+        return {"error": "Blanket mode requires at least one tool to be selected"}
 
     roster = sorted(roster, key=lambda r: r.get("order", 0))
 
@@ -350,12 +643,26 @@ async def start_discussion(**kwargs):
         "llm_mode": llm_mode,
         "force_provider": force_provider,
         "force_model": force_model,
+        "tools_enabled": tools_enabled,
+        "tools_mode": tools_mode,
+        "blanket_tools": blanket_tools,
         "created_at": datetime.now().isoformat(),
     }
     _active[session_id] = session
     _save_session(session)
 
-    logger.info(f"Round Table started: {session_id} | topic='{topic}' | {len(roster)} personas | mode={llm_mode}")
+    # Persist the last-used blanket toolset so it auto-populates next time
+    if tools_enabled and tools_mode == "blanket" and blanket_tools:
+        _save_preset(blanket_tools)
+
+    tools_info = "off"
+    if tools_enabled:
+        tools_info = f"{tools_mode} ({len(blanket_tools)} tools)" if tools_mode == "blanket" else "persona"
+
+    logger.info(
+        f"Round Table started: {session_id} | topic='{topic}' | {len(roster)} personas "
+        f"| mode={llm_mode} | tools={tools_info}"
+    )
     return {"session_id": session_id, "roster": roster, "topic": topic}
 
 
@@ -423,10 +730,80 @@ async def next_turn(**kwargs):
 
         provider, effective_model, gen_params = _resolve_provider(provider_key, model_override)
 
-        response = provider.chat_completion(messages, tools=None, generation_params=gen_params)
-        content = response.content or "(No response)"
+        # Resolve tools for this turn (None if tools disabled)
+        tool_defs, allowed_names = _resolve_tools_for_turn(session, persona_settings)
 
         import re
+        content = ""
+        tools_used = []  # track tool names used this turn for logging
+
+        if tool_defs:
+            # Tools enabled path: bounded tool-execution loop.
+            # Mirrors the pattern from core.continuity.execution_context.run()
+            # but kept minimal for Round Table's per-turn scope (no scopes, no
+            # memory persistence, no continuity history).
+            # Reuse Sapphire's already-constructed tool_engine on the main chat
+            # so we don't duplicate state or function_manager references.
+            tool_engine = None
+            try:
+                from core.api_fastapi import get_system
+                system = get_system()
+                tool_engine = system.llm_chat.tool_engine
+            except Exception as e:
+                logger.warning(f"Round Table: tool_engine unavailable, disabling tools this turn: {e}")
+
+            loop_messages = list(messages)
+            for iter_idx in range(_MAX_TOOL_ITERATIONS):
+                response = provider.chat_completion(
+                    loop_messages, tools=tool_defs, generation_params=gen_params
+                )
+
+                # Tool calls returned -> execute, append results, loop
+                if getattr(response, 'has_tool_calls', False) and tool_engine is not None:
+                    try:
+                        tool_calls = response.get_tool_calls_as_dicts()
+                    except Exception:
+                        tool_calls = []
+                    if not tool_calls:
+                        content = response.content or ""
+                        break
+
+                    # Record for logging
+                    for tc in tool_calls:
+                        tools_used.append(tc.get('function', {}).get('name', '?'))
+
+                    filtered_content = re.sub(r'<think>.*?</think>', '', response.content or '', flags=re.DOTALL).strip()
+                    loop_messages.append({
+                        "role": "assistant",
+                        "content": filtered_content,
+                        "tool_calls": tool_calls,
+                    })
+                    try:
+                        tool_engine.execute_tool_calls(
+                            tool_calls, loop_messages, None, provider,
+                            scopes=None, allowed_tools=allowed_names
+                        )
+                    except Exception as tool_err:
+                        logger.warning(f"Round Table tool execution error: {tool_err}")
+                        # Best-effort: keep what we have and let the LLM synthesize
+                        break
+                    continue
+
+                # Plain text response -> done
+                content = response.content or ""
+                break
+            else:
+                # Hit iteration cap without a plain-text response
+                logger.warning(
+                    f"Round Table [{session_id}] {persona_name} hit tool iteration cap "
+                    f"({_MAX_TOOL_ITERATIONS}); using last content"
+                )
+                content = content or "(Tool loop exceeded iteration limit)"
+        else:
+            # Lightweight path: single LLM call, no tools (original behavior)
+            response = provider.chat_completion(messages, tools=None, generation_params=gen_params)
+            content = response.content or "(No response)"
+
         content = re.sub(r'<think>.*?</think>', '', content, flags=re.DOTALL).strip()
         if not content:
             content = "(No response)"
@@ -442,6 +819,7 @@ async def next_turn(**kwargs):
             "voice": persona_settings.get("voice", ""),
             "pitch": persona_settings.get("pitch", 1.0),
             "speed": persona_settings.get("speed", 1.0),
+            "tools_used": tools_used,  # for history display
         }
         session["transcript"].append(entry)
         session["current_turn_index"] = turn_idx + 1
@@ -532,9 +910,83 @@ async def get_session_state(**kwargs):
         "current_turn_index": session["current_turn_index"],
         "status": session["status"],
         "llm_mode": session.get("llm_mode", "per_persona"),
+        "tools_enabled": session.get("tools_enabled", False),
+        "tools_mode": session.get("tools_mode", "persona"),
+        "blanket_tools": session.get("blanket_tools", []),
     }
 
 
 async def get_roles(**kwargs):
     """Get available role presets with descriptions."""
     return {"roles": list(ROLE_DESCRIPTIONS.keys()), "descriptions": ROLE_DESCRIPTIONS}
+
+
+# ─── Tool catalog + preset storage endpoints ───────────────────────────────
+
+async def get_all_tools_grouped(**kwargs):
+    """Return every tool available in Sapphire, grouped by category.
+
+    Used by the blanket-toolset picker UI. Each tool carries a destructive flag
+    so the UI can show a warning badge.
+
+    Shape:
+        {
+          "categories": [
+            {"id": "web", "label": "Web & Research", "tools": [
+               {"name": "web_search", "description": "...",
+                "plugin": "", "destructive": false}, ...
+            ]},
+            ...
+          ]
+        }
+    """
+    try:
+        grouped = _get_all_sapphire_tools()
+        # Preserve _TOOL_CATEGORIES ordering for the output
+        ordered = []
+        label_map = {cat_id: label for cat_id, label, _ in _TOOL_CATEGORIES}
+        for cat_id in [c[0] for c in _TOOL_CATEGORIES]:
+            if cat_id in grouped:
+                ordered.append({
+                    "id": cat_id,
+                    "label": label_map.get(cat_id, cat_id.title()),
+                    "tools": grouped[cat_id]["tools"],
+                })
+        # Append any uncategorized buckets not in _TOOL_CATEGORIES (defensive)
+        for cat_id, data in grouped.items():
+            if not any(o["id"] == cat_id for o in ordered):
+                ordered.append({
+                    "id": cat_id,
+                    "label": data.get("label", cat_id.title()),
+                    "tools": data["tools"],
+                })
+        total = sum(len(c["tools"]) for c in ordered)
+        return {"categories": ordered, "total_tools": total}
+    except Exception as e:
+        logger.error(f"get_all_tools_grouped error: {e}", exc_info=True)
+        return {"categories": [], "total_tools": 0, "error": str(e)}
+
+
+async def get_last_preset(**kwargs):
+    """Return the user's last-saved blanket toolset selection."""
+    try:
+        tools = _load_preset()
+        return {"last_blanket_tools": tools}
+    except Exception as e:
+        logger.error(f"get_last_preset error: {e}")
+        return {"last_blanket_tools": [], "error": str(e)}
+
+
+async def save_last_preset(**kwargs):
+    """Persist the user's blanket toolset selection for next session."""
+    body = kwargs.get("body", {})
+    tools = body.get("tools", [])
+    if not isinstance(tools, list):
+        return {"error": "'tools' must be a list of tool names"}
+    tools = [str(t) for t in tools if isinstance(t, str) and t.strip()]
+    try:
+        _save_preset(tools)
+        return {"success": True, "count": len(tools)}
+    except Exception as e:
+        logger.error(f"save_last_preset error: {e}")
+        return {"error": str(e)}

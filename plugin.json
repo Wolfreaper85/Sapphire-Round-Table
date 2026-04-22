@@ -57,6 +57,21 @@
                 "method": "GET",
                 "path": "session",
                 "handler": "routes/roundtable.py:get_session_state"
+            },
+            {
+                "method": "GET",
+                "path": "tools",
+                "handler": "routes/roundtable.py:get_all_tools_grouped"
+            },
+            {
+                "method": "GET",
+                "path": "preset",
+                "handler": "routes/roundtable.py:get_last_preset"
+            },
+            {
+                "method": "POST",
+                "path": "preset",
+                "handler": "routes/roundtable.py:save_last_preset"
             }
         ]
     }
