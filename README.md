@@ -1,6 +1,6 @@
 # Sapphire Round Table
 
-Multi-persona group discussions for [Sapphire AI](https://github.com/Wolfreaper85). Select personas, assign roles, and watch them debate topics together.
+Multi-persona group discussions for [Sapphire AI](https://gitlab.com/Wolfreaper85). Select personas, assign roles, and watch them debate topics together.
 
 ## Features
 
@@ -19,7 +19,7 @@ Drop the `round-table` folder into your Sapphire `plugins/` directory and restar
 
 ## Requirements
 
-- [Sapphire AI](https://github.com/Wolfreaper85) with the persona system enabled
+- [Sapphire AI](https://gitlab.com/Wolfreaper85) with the persona system enabled
 - At least one configured LLM provider
 - At least two personas in your collection
 
